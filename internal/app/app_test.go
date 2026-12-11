@@ -1,0 +1,1517 @@
+package app
+
+import (
+	"bytes"
+	"image/png"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"xtty/internal/config"
+)
+
+// TestMain hands the main thread to the platform under nsgo test.
+func TestMain(m *testing.M) { nsgotest.Main(m) }
+
+// start mounts the app with cfg at 1000 by 700 in a desktop environment, with
+// opts added (a locale, say).
+func start(t *testing.T, cfg config.Config, opts ...nsgotest.Option) (*nsgotest.App, *App) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	a := New(cfg)
+	all := []nsgotest.Option{nsgotest.Size(1000, 700), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop})}
+	all = append(all, opts...)
+	return nsgotest.Start(t, a.Root, all...), a
+}
+
+// startPrepared mounts the app in a desktop environment, running prepare on
+// the first build before anything shows: a state that a later change cannot
+// capture (see the tab shots) is built there instead.
+func startPrepared(t *testing.T, cfg config.Config, prepare func(a *App, cx *core.Scope)) (*nsgotest.App, *App) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	a := New(cfg)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		if a.ws == nil {
+			a.init(cx)
+			if prepare != nil {
+				prepare(a, cx)
+			}
+		}
+		return a.windowView(cx, a.ws)
+	}, nsgotest.Size(1000, 700), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	return app, a
+}
+
+// shotDir is where UI screenshots go, one PNG per captured state.
+const shotDir = "/tmp/opencode/xtty-shots"
+
+// shot saves the app's pixels as name.png under shotDir. Headless runs have no
+// pixels, so it does nothing there: run with NSGO_TEST_TARGET=linux under a
+// display (xvfb-run) to capture them. A capture can come out all black while
+// the surface redraws, so it retries a few times.
+func shot(t *testing.T, app *nsgotest.App, name string) {
+	t.Helper()
+	if nsgotest.Target() == "" {
+		return
+	}
+	var data []byte
+	for try := 0; try < 20; try++ {
+		data = app.CapturePNG()
+		if !blank(data) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+		app.Settle()
+	}
+	if blank(data) {
+		t.Fatalf("screenshot %s stayed blank", name)
+	}
+	if err := os.MkdirAll(shotDir, 0o755); err != nil {
+		t.Fatalf("make screenshot directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(shotDir, name+".png"), data, 0o644); err != nil {
+		t.Fatalf("write screenshot %s: %v", name, err)
+	}
+}
+
+// blank reports whether png is one solid black frame, what a capture of a
+// surface mid-redraw is.
+func blank(data []byte) bool {
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return true
+	}
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			if r != 0 || g != 0 || bl != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// TestRootShowsATerminal mounts the app and checks the dock shows the first
+// terminal's tab.
+func TestRootShowsATerminal(t *testing.T) {
+	app, _ := start(t, config.Default())
+	if !app.Exists("label:term-1") {
+		t.Fatal("the first terminal's tab is not shown")
+	}
+}
+
+// TestTerminalFillsMainArea checks the terminal is the main area's content,
+// not a narrow dock beside it, and that the default left tab bar sits to its
+// left with the terminals stacked vertically.
+func TestTerminalFillsMainArea(t *testing.T) {
+	app, a := start(t, config.Default())
+	term := app.Find("id:terminal-term-1").WindowFrame()
+	if term.Size.Width < 700 || term.Size.Height < 600 {
+		t.Fatalf("the terminal does not fill the main area: %v", term)
+	}
+	tab := app.Find("id:tab-term-1").WindowFrame()
+	if tab.Origin.X+tab.Size.Width > term.Origin.X {
+		t.Fatalf("the left tab bar is not left of the terminal: tab %v, terminal %v", tab, term)
+	}
+	shot(t, app, "default-left-one-tab")
+	// A second tab goes under the first, not beside it: the bar is vertical.
+	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	app.Settle()
+	first := app.Find("id:tab-term-1").WindowFrame()
+	second := app.Find("id:tab-term-2").WindowFrame()
+	if second.Origin.Y <= first.Origin.Y || second.Origin.X != first.Origin.X {
+		t.Fatalf("left tabs are not stacked vertically: first %v, second %v", first, second)
+	}
+}
+
+// TestSplitKeepsTerminalInMainArea checks a split puts a second terminal
+// beside the first, still in the center, and not in a dock.
+func TestSplitKeepsTerminalInMainArea(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+	app.Settle()
+	first := app.Find("id:terminal-term-1").WindowFrame()
+	second := app.Find("id:terminal-term-2").WindowFrame()
+	if first.Size.Width < 200 || second.Size.Width < 200 || first.Size.Height < 600 || second.Size.Height < 600 {
+		t.Fatalf("split terminals do not fill the main area: first %v, second %v", first, second)
+	}
+	if second.Origin.X <= first.Origin.X {
+		t.Fatalf("the split is not to the right: first %v, second %v", first, second)
+	}
+}
+
+// TestTabActiveStyleAndClose checks the selected tab carries the active
+// style, an unselected one does not and takes a hover, and a tab closes.
+func TestTabActiveStyleAndClose(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	app.Settle()
+
+	if app.Find("role:tab term-1").Props.Selected {
+		t.Fatal("the first tab is selected after a second one opened")
+	}
+	second := app.Find("id:tab-term-2")
+	if !app.Find("role:tab term-2").Props.Selected {
+		t.Fatal("the new tab is not selected")
+	}
+	if second.Style.Background == 0 {
+		t.Fatal("the selected tab has no active background")
+	}
+	if app.Find("id:tab-term-1").Style.Background != 0 {
+		t.Fatal("the unselected tab has the active background")
+	}
+	// The close button is on the selected tab, and on an unselected one only
+	// under the pointer.
+	if !app.Enabled("id:tab-close-term-2") {
+		t.Fatal("the selected tab cannot close")
+	}
+	if app.Enabled("id:tab-close-term-1") {
+		t.Fatal("the unselected tab's close button is live at rest")
+	}
+
+	before := app.Find("id:tab-term-1").Style.Background
+	app.Hover("id:tab-term-1")
+	if after := app.Find("id:tab-term-1").Style.Background; after == before {
+		t.Fatal("the unselected tab has no hover style")
+	}
+	if !app.Enabled("id:tab-close-term-1") {
+		t.Fatal("the hovered tab's close button is not live")
+	}
+
+	// Without shell integration a terminal counts as running, so the close
+	// asks first and the tab stays. A real window shows a native alert then,
+	// which headless tests only: the target run (with a shell sending OSC 133)
+	// takes the prompt path below.
+	if nsgotest.Target() == "" {
+		if ts, ok := a.Terminal("term-2"); ok {
+			ts.SetAtPrompt(false)
+		}
+		app.Press("id:tab-close-term-2")
+		if !app.Exists("id:tab-term-2") {
+			t.Fatal("the tab closed without asking while its program counts as running")
+		}
+	}
+	// At a prompt (what an OSC 133 mark reports) it closes without asking.
+	if ts, ok := a.Terminal("term-2"); ok {
+		ts.SetAtPrompt(true)
+	}
+	app.Press("id:tab-close-term-2")
+	if app.Exists("id:tab-term-2") {
+		t.Fatal("the closed tab is still shown")
+	}
+	if !app.Find("role:tab term-1").Props.Selected {
+		t.Fatal("the remaining tab is not selected after the close")
+	}
+	// Closing the last tab closes the window, so it offers its close button too.
+	if !app.Enabled("id:tab-close-term-1") {
+		t.Fatal("the last tab offers no close button")
+	}
+}
+
+// tabItems returns the global tab bar's tab items, the views with the tab
+// role named after a tab, not the hidden per-group bars.
+func tabItems(app *nsgotest.App) []*nsgotest.View {
+	var out []*nsgotest.View
+	for _, v := range app.Query("role:tab") {
+		if strings.HasPrefix(v.Props.TestID, "tab-") {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// TestOneGlobalTabBar checks the window has a single tab bar with one item
+// per tab, which a split does not repeat.
+func TestOneGlobalTabBar(t *testing.T) {
+	app, a := start(t, config.Default())
+	if n := len(tabItems(app)); n != 1 {
+		t.Fatalf("one tab shows %d tab items, want 1", n)
+	}
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+	app.Settle()
+	if n := len(tabItems(app)); n != 1 {
+		t.Fatalf("a split shows %d tab items, want 1 (one global tab bar)", n)
+	}
+	if !app.Exists("id:terminal-term-1") || !app.Exists("id:terminal-term-2") {
+		t.Fatal("the split panes are not both shown")
+	}
+}
+
+// TestSwitchingTabsShowsOnlyTheActive checks a tab switch shows the active
+// tab's split tree only: the others build no terminal view at all, so their
+// programs keep running unmounted until their tab is shown again.
+func TestSwitchingTabsShowsOnlyTheActive(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	app.Settle()
+	if f := app.Find("id:terminal-term-2").WindowFrame(); f.Size.Width < 700 || f.Size.Height < 600 {
+		t.Fatalf("the active tab's terminal is not laid out at the tab's size: %v", f)
+	}
+	if app.Exists("id:terminal-term-1") {
+		t.Fatal("the inactive tab still builds its terminal view")
+	}
+	app.Press("id:tab-term-1")
+	app.Settle()
+	if f := app.Find("id:terminal-term-1").WindowFrame(); f.Size.Width < 700 || f.Size.Height < 600 {
+		t.Fatalf("the first tab's terminal is not laid out at the tab's size after switching back: %v", f)
+	}
+	if app.Exists("id:terminal-term-2") {
+		t.Fatal("the second tab still builds its terminal view after switching away")
+	}
+}
+
+// TestNewTabButton checks the + opens a tab at once, with no menu in
+// between.
+func TestNewTabButton(t *testing.T) {
+	app, _ := start(t, config.Default())
+	app.Press("id:new-tab")
+	app.Settle()
+	if n := len(tabItems(app)); n != 2 {
+		t.Fatalf("the + button made %d tabs, want 2", n)
+	}
+	if !app.Exists("id:terminal-term-2") {
+		t.Fatal("the new tab's terminal is not shown")
+	}
+}
+
+// tabTexts returns the text of every view under v, depth first.
+func tabTexts(v *nsgotest.View) []string {
+	var out []string
+	if v.Text != "" {
+		out = append(out, v.Text)
+	}
+	for _, c := range v.Children {
+		out = append(out, tabTexts(c)...)
+	}
+	return out
+}
+
+// TestTabTitleStartsFromTheDirectory checks a tab's first frame names its
+// directory (~ for the home directory), not the panel's key: the shell has
+// not sent a title or OSC 7 yet.
+func TestTabTitleStartsFromTheDirectory(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	app, _ := start(t, config.Default())
+	texts := tabTexts(app.Find("id:tab-term-1"))
+	for _, s := range texts {
+		if s == "term-1" {
+			t.Fatalf("the first frame shows the panel key: %q", texts)
+		}
+	}
+	want := "~"
+	if home == "/" {
+		want = "/"
+	}
+	found := false
+	for _, s := range texts {
+		if s == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the tab does not show %q: %q", want, texts)
+	}
+}
+
+// TestTabTitleUpdates checks the tab follows the program's title and
+// directory as they change after the tab was built, instead of keeping the
+// name it started with.
+func TestTabTitleUpdates(t *testing.T) {
+	app, a := start(t, config.Default())
+	ts, ok := a.Terminal("term-1")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no first terminal")
+	}
+	ts.Term().Feed([]byte("\x1b]2;my project\a"))
+	app.WaitUntil(2*time.Second, func() bool {
+		for _, s := range tabTexts(app.Find("id:tab-term-1")) {
+			if s == "my project" {
+				return true
+			}
+		}
+		return false
+	})
+	ts.Term().Feed([]byte("\x1b]7;file:///home/everyx/somewhere\a"))
+	app.WaitUntil(2*time.Second, func() bool { return ts.Dir() == "/home/everyx/somewhere" })
+	// An explicit title still wins over the directory.
+	for _, s := range tabTexts(app.Find("id:tab-term-1")) {
+		if s == "somewhere" {
+			t.Fatalf("the tab switched to the directory over its title: %q", tabTexts(app.Find("id:tab-term-1")))
+		}
+	}
+}
+
+// TestTabTitleTooltip checks a trimmed title shows its whole text in a tip
+// on hover, and a title that fits shows none.
+func TestTabTitleTooltip(t *testing.T) {
+	app, a := start(t, config.Default())
+	// The tip mounts in the overlay layer, outside the workspace subtree,
+	// so count over the whole model dump.
+	count := func(want string) int { return strings.Count(app.Dump(), want) }
+	ts, ok := a.Terminal("term-1")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no first terminal")
+	}
+	// A title that fits: hovering shows no tip with it again.
+	app.Hover("id:tab-term-1")
+	app.Advance(time.Second)
+	app.Settle()
+	if n := count("~"); n != 1 {
+		t.Fatalf("short title appears %d times, want 1 (no tip)", n)
+	}
+	// A title too long for the row: hovering tips the whole of it.
+	long := "a very long tab title that will not fit the tab bar at all"
+	ts.Term().Feed([]byte("\x1b]2;" + long + "\a"))
+	app.WaitUntil(2*time.Second, func() bool { return ts.Title() == long })
+	app.Settle()
+	app.Hover("id:tab-term-1")
+	app.Advance(time.Second)
+	app.Settle()
+	if n := count(long); n != 2 {
+		t.Fatalf("long title appears %d times (tab + tip), want 2", n)
+	}
+}
+
+// TestSizeHUDShowsGridSize checks the resize pill names the active
+// terminal's grid size and hides again once the resize settles.
+func TestSizeHUDShowsGridSize(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.ws.showSizeHUD() })
+	app.Settle()
+	if !app.Exists("id:size-hud") {
+		t.Fatal("the size pill is not showing")
+	}
+	if got := app.Find("id:size-hud").Text; !regexp.MustCompile(`^\d+×\d+$`).MatchString(got) {
+		t.Fatalf("the size pill says %q, want cols×rows", got)
+	}
+	app.Advance(1200 * time.Millisecond)
+	app.Settle()
+	if app.Exists("id:size-hud") {
+		t.Fatal("the size pill stayed after the resize settled")
+	}
+}
+
+// TestTabLabelFallbacks checks the tab's name chain: title, then the
+// directory's name, then the shell's, then the key.
+func TestTabLabelFallbacks(t *testing.T) {
+	for _, c := range []struct{ title, dir, shell, key, want string }{
+		{"vim", "/tmp", "bash", "term-1", "vim"},
+		{"", "/tmp/project", "bash", "term-1", "project"},
+		{"", "/tmp/", "bash", "term-1", "tmp"},
+		{"", "", "zsh", "term-1", "zsh"},
+		{"", "", "", "term-1", "term-1"},
+	} {
+		if got := tabLabel(c.title, c.dir, c.shell, c.key); got != c.want {
+			t.Errorf("tabLabel(%q, %q, %q, %q) = %q, want %q", c.title, c.dir, c.shell, c.key, got, c.want)
+		}
+	}
+}
+
+// TestTerminalContextMenu checks the terminal's context menu has the four
+// split directions in its first row, then the editing items, and that a split
+// icon targets the pane it was opened on.
+func TestTerminalContextMenu(t *testing.T) {
+	app, _ := start(t, config.Default())
+	if app.Exists("id:split-right-menu-term-1") {
+		t.Fatal("the context menu shows without a right click")
+	}
+	app.RightClick("id:terminal-term-1")
+	app.Settle()
+	time.Sleep(250 * time.Millisecond)
+	app.Settle()
+	for _, id := range []string{"split-left-menu-term-1", "split-up-menu-term-1", "split-down-menu-term-1", "split-right-menu-term-1",
+		"copy-menu-term-1", "paste-menu-term-1", "select-all-menu-term-1", "clear-menu-term-1"} {
+		if !app.Exists("id:" + id) {
+			t.Fatalf("the context menu has no %s", id)
+		}
+	}
+	time.Sleep(250 * time.Millisecond)
+	app.Settle()
+	shot(t, app, "terminal-context-menu")
+	app.Press("id:split-right-menu-term-1")
+	app.Settle()
+	if app.Exists("id:split-right-menu-term-1") {
+		t.Fatal("the context menu stayed open after a split")
+	}
+	first := app.Find("id:terminal-term-1").WindowFrame()
+	second := app.Find("id:terminal-term-2").WindowFrame()
+	if second.Origin.X <= first.Origin.X {
+		t.Fatalf("Split right did not split to the right: first %v, second %v", first, second)
+	}
+
+}
+
+// TestFooterSearchAtLeft checks the tab bar's footer holds the search
+// button at its left edge.
+func TestFooterSearchAtLeft(t *testing.T) {
+	app, _ := start(t, config.Default())
+	footer := app.Find("id:tab-bar-footer").WindowFrame()
+	search := app.Find("id:search-toggle").WindowFrame()
+	if search.Origin.X != footer.Origin.X {
+		t.Fatalf("search is not at the footer's left: %v in %v", search, footer)
+	}
+	if app.Exists("id:settings-toggle") {
+		t.Fatal("the footer still has a settings button")
+	}
+}
+
+// TestTabBarControls checks the toggle and the new-tab button sit in the
+// tab bar's own control row, not over the terminal.
+func TestTabBarControls(t *testing.T) {
+	app, _ := start(t, config.Default())
+	controls := app.Find("id:tab-bar-controls").WindowFrame()
+	newTab := app.Find("id:new-tab").WindowFrame()
+	toggle := app.Find("id:tab-bar-toggle").WindowFrame()
+	name := app.Find("id:app-name").WindowFrame()
+	if got := app.Find("id:app-name").Text; got != "xTTY" {
+		t.Fatalf("the expanded sidebar title is %q, want xTTY", got)
+	}
+	if controls.Origin.X != tabBarPadding || controls.Origin.Y != 0 {
+		t.Fatalf("the controls are not at the bar's top left: %v", controls)
+	}
+	if name.Origin.X != controls.Origin.X {
+		t.Fatalf("the app name is not left-aligned in the controls row: %v in %v", name, controls)
+	}
+	if !(name.Origin.X < toggle.Origin.X && toggle.Origin.X < newTab.Origin.X) {
+		t.Fatalf("the title and buttons are not centered-then-right-aligned: %v, %v, %v", name, toggle, newTab)
+	}
+	if end, right := newTab.Origin.X+newTab.Size.Width, controls.Origin.X+controls.Size.Width; end != right {
+		t.Fatalf("the + is not at the controls' right edge: %v, controls %v", newTab, controls)
+	}
+}
+
+// diff is the absolute difference of two point lengths, as a window's real
+// content size can land on a fraction of a point.
+func diff(a, b core.Points) core.Points {
+	if a < b {
+		return b - a
+	}
+	return a - b
+}
+
+// TestSinglePaneFillsWindow checks a tab with one pane fills the content area
+// beside the tab bar, with no card margin or rounded edge.
+func TestSinglePaneFillsWindow(t *testing.T) {
+	app, _ := start(t, config.Default())
+	term := app.Find("id:terminal-term-1").WindowFrame()
+	cards := app.Find("id:terminal-area").WindowFrame()
+	win := app.Find("id:workspace").WindowFrame()
+	if cards.Origin.X != tabBarWidth || cards.Origin.Y != 0 || diff(cards.Size.Width, win.Size.Width-tabBarWidth) > 1 || cards.Size.Height <= 0 {
+		t.Fatalf("the terminal area is %v, want the content area beside the tab bar in %v", cards, win)
+	}
+	if term.Origin != cards.Origin || term.Size != cards.Size {
+		t.Fatalf("the single terminal %v does not fill the area %v", term, cards)
+	}
+	shot(t, app, "terminal-full-bleed")
+}
+
+// TestTabFillsTabBarWidth checks each tab takes the whole width of the bar's
+// tab list, not just the width of its text.
+func TestTabFillsTabBarWidth(t *testing.T) {
+	app, _ := start(t, config.Default())
+	list := app.Find("id:tab-list").WindowFrame()
+	tab := app.Find("id:tab-term-1").WindowFrame()
+	if tab.Size.Width != list.Size.Width {
+		t.Fatalf("the tab is %v wide, want the tab list's %v", tab.Size.Width, list.Size.Width)
+	}
+	if tab.Origin.X != list.Origin.X {
+		t.Fatalf("the tab starts at %v, want the tab list's %v", tab.Origin.X, list.Origin.X)
+	}
+}
+
+// TestTabBarToggle checks the toggle hides the bar completely, the buttons
+// staying at the window's top left, and shows it again.
+func TestTabBarToggle(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("Animations are not driven under Xvfb, so the width never settles in time; see AGENTS.md. Run headless instead.")
+	}
+	app, _ := start(t, config.Default(), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, ReduceMotion: true}))
+	full := app.Find("id:tab-bar").WindowFrame().Size.Width
+	if !app.Exists("id:tab-term-1") {
+		t.Fatal("the tab bar shows no tab at first")
+	}
+	app.Press("id:tab-bar-toggle")
+	app.WaitUntil(2*time.Second, func() bool {
+		return !app.Exists("id:tab-bar") || app.Find("id:tab-bar").WindowFrame().Size.Width <= 1
+	})
+	app.Settle()
+	if app.Exists("id:tab-bar") {
+		if got := app.Find("id:tab-bar").WindowFrame().Size.Width; got > 1 {
+			t.Fatalf("the hidden bar still takes %v points", got)
+		}
+	}
+	if !app.Exists("id:titlebar-hot-zone") {
+		t.Fatal("the folded window has no top hot zone")
+	}
+	if app.Exists("id:new-tab") {
+		t.Fatal("the new-tab button stayed without its tab bar")
+	}
+	win := app.Find("id:workspace").WindowFrame()
+	if term := app.Find("id:terminal-term-1").WindowFrame(); term.Origin.X != 0 || diff(term.Size.Width, win.Size.Width) > 1 {
+		t.Fatalf("the hidden title bar still takes room from the terminal: %v in %v", term, win)
+	}
+	shot(t, app, "collapsed-hot-zone")
+	app.Hover("id:titlebar-hot-zone")
+	app.Settle()
+	if !app.Exists("id:titlebar") || !app.Exists("id:tab-bar-toggle") {
+		t.Fatal("hovering the top edge did not reveal the title bar")
+	}
+	if got := app.Find("id:window-title").Text; got == "xTTY" {
+		t.Fatal("the collapsed title bar shows the app name, want the active tab's title")
+	}
+	if got := app.Find("id:tab-bar-toggle").WindowFrame(); diff(got.Origin.X, 6) > 1 || diff(got.Origin.Y, 4) > 1 {
+		t.Fatalf("the toggle is not at the title bar's start: %v", got.Origin)
+	}
+	time.Sleep(300 * time.Millisecond)
+	app.Settle()
+	shot(t, app, "collapsed-titlebar")
+	app.Press("id:tab-bar-toggle")
+	app.WaitUntil(2*time.Second, func() bool {
+		return app.Exists("id:tab-bar") && app.Find("id:tab-bar").WindowFrame().Size.Width == full
+	})
+	app.Settle()
+	if got := app.Find("id:tab-bar").WindowFrame().Size.Width; got != full {
+		t.Fatalf("the expanded bar is %v wide, want %v", got, full)
+	}
+}
+
+// TestFoldedTitlebarSwallowsPresses checks the folded title bar and its hot
+// strip take presses themselves, so a click there cannot land in the
+// terminal underneath: the views must register press events, and the bar
+// must stay out of the keyboard stops.
+func TestFoldedTitlebarSwallowsPresses(t *testing.T) {
+	app, _ := start(t, config.Default(), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, ReduceMotion: true}))
+	app.Press("id:tab-bar-toggle")
+	app.WaitUntil(2*time.Second, func() bool { return app.Exists("id:titlebar-hot-zone") })
+	app.Hover("id:titlebar-hot-zone")
+	app.Settle()
+	if !app.Exists("id:titlebar") {
+		t.Fatal("hovering the top edge did not reveal the title bar")
+	}
+	for _, id := range []string{"titlebar", "titlebar-hot-zone"} {
+		v := app.Find("id:" + id)
+		if v == nil {
+			t.Fatalf("%s is not shown", id)
+		}
+		if !v.Events.Pressable() {
+			t.Errorf("%s does not take presses: a click there reaches the terminal below", id)
+		}
+		if !v.Props.NoFocus {
+			t.Errorf("%s is a keyboard stop: pressing it would take the keys from the terminal", id)
+		}
+	}
+}
+
+// TestSplitShowsOneContextMenu checks a right click after a split opens only
+// the menu of the pane under the pointer, not one per pane.
+func TestSplitShowsOneContextMenu(t *testing.T) {
+	app, _ := start(t, config.Default())
+	app.RightClick("id:terminal-term-1")
+	app.Settle()
+	app.WaitUntil(2*time.Second, func() bool { return app.Exists("id:split-right-menu-term-1") })
+	app.Press("id:split-right-menu-term-1")
+	app.Settle()
+	time.Sleep(250 * time.Millisecond)
+	app.Settle()
+	app.RightClick("id:terminal-term-2")
+	app.Settle()
+	app.WaitUntil(2*time.Second, func() bool { return app.Exists("id:copy-menu-term-2") })
+	app.Settle()
+	if !app.Exists("id:copy-menu-term-2") {
+		t.Fatal("the second pane has no context menu")
+	}
+	if app.Exists("id:copy-menu-term-1") {
+		t.Fatal("the first pane's context menu opened too")
+	}
+}
+
+// TestSearchBarWidthFollowsText checks the find bar grows with its query and
+// stops at its container, not at a fixed 420-point box.
+func TestSearchBarWidthFollowsText(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() {
+		a.ws.searchOpen.Set(true)
+		a.ws.searchText.Set("hello")
+	})
+	app.Settle()
+	short := app.Find("id:search-bar").WindowFrame()
+	a.ws.scope.Post(func() { a.ws.searchText.Set(strings.Repeat("wide ", 40)) })
+	app.Settle()
+	long := app.Find("id:search-bar").WindowFrame()
+	area := app.Find("id:terminal-area").WindowFrame()
+	if long.Size.Width <= short.Size.Width {
+		t.Fatalf("the long query is %v wide, the short one %v", long.Size, short.Size)
+	}
+	if long.Origin.X+long.Size.Width > area.Origin.X+area.Size.Width {
+		t.Fatalf("the search bar ends at %v, past its container's %v", long.Origin.X+long.Size.Width, area.Origin.X+area.Size.Width)
+	}
+}
+
+// TestTabSwitchShortcuts checks Alt+number jumps to a tab (Alt+9 the last,
+// overshoot clamping to it) and Ctrl+PageUp/PageDown cycle, while the
+// terminal keeps the keyboard focus.
+func TestTabSwitchShortcuts(t *testing.T) {
+	app, a := start(t, config.Default())
+	app.Press("id:new-tab")
+	app.Settle()
+	app.Press("id:new-tab")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-3" {
+		t.Fatalf("active = %q, want term-3", got)
+	}
+	app.Key("alt+1")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("Alt+1: active = %q, want term-1", got)
+	}
+	app.Key("alt+9")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-3" {
+		t.Fatalf("Alt+9: active = %q, want the last tab term-3", got)
+	}
+	app.Key("alt+2")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-2" {
+		t.Fatalf("Alt+2: active = %q, want term-2", got)
+	}
+	app.Key("ctrl+pagedown")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-3" {
+		t.Fatalf("Ctrl+PageDown: active = %q, want term-3", got)
+	}
+	app.Key("ctrl+pageup")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-2" {
+		t.Fatalf("Ctrl+PageUp: active = %q, want term-2", got)
+	}
+	app.Key("alt+8")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-3" {
+		t.Fatalf("Alt+8 past the end: active = %q, want the last tab term-3", got)
+	}
+}
+
+// TestSearchBar checks the search button opens the find field, Enter searches
+// the active terminal, and Escape closes it.
+func TestSearchBar(t *testing.T) {
+	app, a := start(t, config.Default())
+	if app.Exists("id:search-bar") {
+		t.Fatal("the search bar shows at rest")
+	}
+	// Give the terminal a line the search can find.
+	if ts, ok := a.Terminal("term-1"); ok && ts.Term() != nil {
+		ts.Term().Feed([]byte("hello from xtty\r\n"))
+	}
+	app.Press("id:search-toggle")
+	app.Settle()
+	if !app.Exists("id:search-bar") || !app.Exists("id:search-input") {
+		t.Fatal("the search button did not open the search bar")
+	}
+	if got := app.Find("id:search-input").Input.Placeholder; got != "Search the terminal" {
+		t.Fatalf("the search placeholder is %q", got)
+	}
+	app.Type("id:search-input", "hello")
+	if got := app.Find("id:search-input").Text; got != "hello" {
+		t.Fatalf("the search field holds %q after typing", got)
+	}
+	app.Submit("id:search-input")
+	app.Settle()
+	app.WaitUntil(2*time.Second, func() bool { return app.Exists("id:search-count") })
+	if !app.Exists("id:search-count") {
+		t.Fatal("the search bar shows no match count")
+	}
+	if ts, ok := a.Terminal("term-1"); ok {
+		app.WaitUntil(time.Second, func() bool { return ts.Term().SearchStatus().Total > 0 })
+	}
+	shot(t, app, "search-open")
+	app.Key("escape")
+	// The bar fades out before it unmounts.
+	app.WaitForGone("id:search-bar", 2*time.Second)
+	if app.Exists("id:search-bar") {
+		t.Fatal("Escape did not close the search bar")
+	}
+}
+
+// TestSearchInChinese checks the search bar's messages follow the locale.
+func TestSearchInChinese(t *testing.T) {
+	app, _ := start(t, config.Default(), nsgotest.Locale("zh-CN"))
+	app.Press("id:search-toggle")
+	app.Settle()
+	if got := app.Find("id:search-input").Input.Placeholder; got != "搜索终端内容" {
+		t.Fatalf("the Chinese search placeholder is %q", got)
+	}
+	shot(t, app, "search-zh")
+}
+
+// TestNativeWindowControls checks the app draws none of the window's
+// caption buttons itself: the platform draws them in the title bar area
+// main.go gives it.
+func TestNativeWindowControls(t *testing.T) {
+	app, _ := start(t, config.Default())
+	for _, id := range []string{"window-minimize", "window-maximize", "window-close", "window-controls"} {
+		if app.Exists("id:" + id) {
+			t.Fatalf("the app draws its own %s control", id)
+		}
+	}
+}
+
+// TestTwoTabsShot captures two tabs, built before the first frame: on the
+// Linux target a terminal view that mounts or unmounts after it makes the
+// screenshot black (see the report), so a state is built first.
+func TestTwoTabsShot(t *testing.T) {
+	app, _ := startPrepared(t, config.Default(), func(a *App, cx *core.Scope) {
+		a.ws.newTab(config.Default(), "")
+	})
+	if n := len(tabItems(app)); n != 2 {
+		t.Fatalf("two tabs show %d tab items, want 2", n)
+	}
+	if !app.Exists("id:terminal-term-2") {
+		t.Fatal("the second tab's terminal is not shown")
+	}
+	shot(t, app, "two-tabs")
+}
+
+// TestSplitShot captures a split, built before the first frame for the
+// same reason.
+func TestSplitShot(t *testing.T) {
+	app, _ := startPrepared(t, config.Default(), func(a *App, cx *core.Scope) {
+		a.split(cx, a.ws, true)
+	})
+	first := app.Find("id:terminal-term-1").WindowFrame()
+	second := app.Find("id:terminal-term-2").WindowFrame()
+	if second.Origin.X <= first.Origin.X {
+		t.Fatalf("the split is not to the right: first %v, second %v", first, second)
+	}
+	shot(t, app, "split-right")
+}
+
+// TestStartupFailureShowsTheError checks a terminal that cannot start shows
+// its error with a restart button instead of a blank pane.
+func TestStartupFailureShowsTheError(t *testing.T) {
+	cfg := config.Default()
+	cfg.Terminal.Shell = []string{"/nonexistent/xtty-no-such-shell"}
+	app, _ := start(t, cfg)
+	app.Find("id:terminal-error-term-1")
+	if !app.Exists("id:restart-terminal-term-1") {
+		t.Fatal("the failed terminal has no restart button")
+	}
+	if !app.Exists("text:The terminal failed to start") {
+		t.Fatal("the failed terminal does not say it failed to start")
+	}
+	shot(t, app, "startup-failure")
+}
+
+// TestNewTabStaysOpen checks a new tab, and its shell, are still there after
+// a while: a shell that exits would close the tab with the default
+// exit_action.
+func TestNewTabStaysOpen(t *testing.T) {
+	app, _ := start(t, config.Default())
+	app.Press("id:new-tab")
+	app.Settle()
+	time.Sleep(1500 * time.Millisecond)
+	app.Settle()
+	if n := len(tabItems(app)); n != 2 {
+		t.Fatalf("the new tab closed itself: %d tabs left", n)
+	}
+	if !app.Exists("id:terminal-term-2") {
+		t.Fatal("the new tab's terminal is gone")
+	}
+}
+
+// TestSplitPaneExitKeepsTheOther checks a split's shell exiting closes only
+// its pane: the other keeps the tab, as a lone terminal's exit closes its.
+func TestSplitPaneExitKeepsTheOther(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+	app.Settle()
+	if _, ok := a.Terminal("term-2"); !ok {
+		t.Fatal("no second terminal")
+	}
+	a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, "term-2", 0) })
+	app.Settle()
+	if app.Exists("id:terminal-term-2") {
+		t.Fatal("the exited pane stayed")
+	}
+	if !app.Exists("id:terminal-term-1") {
+		t.Fatal("the other pane went with it")
+	}
+	if n := len(tabItems(app)); n != 1 {
+		t.Fatalf("%d tabs, want 1", n)
+	}
+}
+
+// TestShortcutsWhileTerminalFocused checks the window's shortcuts pass the
+// terminal's own key bindings: with the terminal focused, Ctrl+Shift+T opens
+// a tab and Ctrl+Tab moves to the next one.
+func TestShortcutsWhileTerminalFocused(t *testing.T) {
+	app, _ := start(t, config.Default())
+	app.Key("ctrl+shift+t")
+	app.Settle()
+	if n := len(tabItems(app)); n != 2 {
+		t.Fatalf("Ctrl+Shift+T made %d tabs, want 2", n)
+	}
+	app.Key("ctrl+tab")
+	app.Settle()
+	if !app.Find("role:tab term-1").Props.Selected {
+		t.Fatal("Ctrl+Tab did not move to the first tab")
+	}
+}
+
+// TestClosingTabEndsItsShell checks closing a tab closes its terminal and
+// ends the shell process, not just its view.
+func TestClosingTabEndsItsShell(t *testing.T) {
+	app, a := start(t, config.Default())
+	ts, ok := a.Terminal("term-1")
+	if !ok || ts.Term() == nil {
+		t.Fatal("the first terminal has no program")
+	}
+	pid := ts.Term().Pid()
+	if pid <= 0 {
+		t.Skip("the terminal reports no pid")
+	}
+	a.ws.scope.Post(func() { a.ws.closeTabNow(a.ws.scope, a.ws.activeTab()) })
+	app.Settle()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("the shell process %d outlived its closed tab", pid)
+}
+
+// TestCollapsedTitlebar checks the folded window keeps the whole content area
+// for the terminal, and a top hover reveals a title bar across the window.
+func TestCollapsedTitlebar(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("Same animation timing issue under Xvfb; see AGENTS.md. Run headless instead.")
+	}
+	app, _ := start(t, config.Default(), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, ReduceMotion: true}))
+	app.Press("id:tab-bar-toggle")
+	app.WaitUntil(2*time.Second, func() bool {
+		return !app.Exists("id:tab-bar") || app.Find("id:tab-bar").WindowFrame().Size.Width <= 1
+	})
+	app.Settle()
+	term := app.Find("id:terminal-term-1").WindowFrame()
+	win := app.Find("id:workspace").WindowFrame()
+	if term.Origin.X != 0 || term.Size.Width != win.Size.Width {
+		t.Fatalf("the terminal lost width to hidden chrome: %v in %v", term, win)
+	}
+	app.Hover("id:titlebar-hot-zone")
+	app.Settle()
+	bar := app.Find("id:titlebar").WindowFrame()
+	if bar.Origin.X != 0 || bar.Origin.Y != 0 || diff(bar.Size.Width, win.Size.Width) > 1 || diff(bar.Size.Height, TitleBarHeight) > 1 {
+		t.Fatalf("title bar %v in window %v", bar, win)
+	}
+	if bg := app.Find("id:titlebar").Style.Background; bg == core.Transparent {
+		t.Fatal("the folded title bar is transparent over the terminal")
+	}
+	app.Hover("id:terminal-term-1")
+	app.Settle()
+	if app.Exists("id:titlebar") {
+		t.Fatal("the title bar stayed after the pointer left the top")
+	}
+}
+
+// TestSplitPaneCtrlDClosesPane checks the shell's Ctrl+D in a split removes
+// that pane, rather than leaving its "[Process exited]" screen in place.
+func TestSplitPaneCtrlDClosesPane(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+	app.Settle()
+	ts, ok := a.Terminal("term-2")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no second terminal")
+	}
+	time.Sleep(1 * time.Second)
+	app.Settle()
+	if !ts.Term().SendKey("ctrl+d") {
+		t.Fatal("the terminal did not encode Ctrl+D")
+	}
+	time.Sleep(500 * time.Millisecond)
+	app.Settle()
+	app.WaitUntil(5*time.Second, func() bool { return !app.Exists("id:terminal-term-2") })
+	if app.Exists("id:terminal-term-2") {
+		t.Fatal("the exited split pane stayed")
+	}
+}
+
+// TestInactiveSplitPaneExitClosesIt checks a split pane that is not the
+// active one still closes when its shell exits.
+func TestInactiveSplitPaneExitClosesIt(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+	app.Settle()
+	ts, ok := a.Terminal("term-1")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no first terminal")
+	}
+	time.Sleep(500 * time.Millisecond)
+	ts.Term().SendKey("ctrl+d")
+	app.WaitUntil(5*time.Second, func() bool { return !app.Exists("id:terminal-term-1") })
+	if app.Exists("id:terminal-term-1") {
+		t.Fatal("the exited inactive pane stayed")
+	}
+	if !app.Exists("id:terminal-term-2") {
+		t.Fatal("the other pane went with it")
+	}
+}
+
+// TestLastPaneCtrlDClosesTab checks the last pane's shell exit closes its
+// tab and window instead of leaving "[Process exited]" on screen.
+func TestLastPaneCtrlDClosesTab(t *testing.T) {
+	app, a := start(t, config.Default())
+	ts, ok := a.Terminal("term-1")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no first terminal")
+	}
+	time.Sleep(500 * time.Millisecond)
+	ts.Term().SendKey("ctrl+d")
+	app.WaitUntil(5*time.Second, func() bool { return !app.Exists("id:terminal-term-1") })
+	if app.Exists("id:terminal-term-1") {
+		t.Fatal("the exited last pane stayed")
+	}
+}
+
+// TestContextMenuSplitPaneExitClosesIt checks a pane created from the
+// context menu is in its tab's panel map, so its exit closes it like any
+// other pane.
+func TestContextMenuSplitPaneExitClosesIt(t *testing.T) {
+	app, a := start(t, config.Default())
+	app.RightClick("id:terminal-term-1")
+	app.Settle()
+	app.WaitUntil(2*time.Second, func() bool { return app.Exists("id:split-right-menu-term-1") })
+	app.Press("id:split-right-menu-term-1")
+	app.Settle()
+	if _, ok := a.Terminal("term-2"); !ok {
+		t.Fatal("no second terminal")
+	}
+	a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, "term-2", 0) })
+	app.Settle()
+	if app.Exists("id:terminal-term-2") {
+		t.Fatal("the exited hover-created pane stayed")
+	}
+}
+
+// TestSplitDownPaneCtrlDClosesPane reproduces Ctrl+D in a pane split down:
+// the exited pane must disappear, not keep its "[Process exited]" screen.
+func TestSplitDownPaneCtrlDClosesPane(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, false) })
+	app.Settle()
+	ts, ok := a.Terminal("term-2")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no second terminal")
+	}
+	time.Sleep(1 * time.Second)
+	app.Settle()
+	if !ts.Term().SendKey("ctrl+d") {
+		t.Fatal("the terminal did not encode Ctrl+D")
+	}
+	app.WaitUntil(5*time.Second, func() bool { return !app.Exists("id:terminal-term-2") })
+	if app.Exists("id:terminal-term-2") {
+		t.Fatal("the exited split-down pane stayed")
+	}
+}
+
+// TestContextMenuSplitDownCtrlDClosesPane follows the reported steps: split
+// down from the context menu, then Ctrl+D in the new pane.
+func TestContextMenuSplitDownCtrlDClosesPane(t *testing.T) {
+	app, a := start(t, config.Default())
+	app.RightClick("id:terminal-term-1")
+	app.Settle()
+	app.WaitUntil(2*time.Second, func() bool { return app.Exists("id:split-down-menu-term-1") })
+	app.Press("id:split-down-menu-term-1")
+	app.Settle()
+	ts, ok := a.Terminal("term-2")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no second terminal")
+	}
+	time.Sleep(1 * time.Second)
+	app.Settle()
+	if !ts.Term().SendKey("ctrl+d") {
+		t.Fatal("the terminal did not encode Ctrl+D")
+	}
+	app.WaitUntil(5*time.Second, func() bool { return !app.Exists("id:terminal-term-2") })
+	if app.Exists("id:terminal-term-2") {
+		t.Fatal("the exited split-down pane stayed")
+	}
+}
+
+// TestQuickFailureFollowsClose checks a program that exits right away with a
+// failure follows exit_action=close: the old quick-failure guard kept it, so
+// Ctrl+D at a prompt could leave "[Process exited]" on screen.
+func TestQuickFailureFollowsClose(t *testing.T) {
+	cfg := config.Default()
+	cfg.Terminal.Shell = []string{"/bin/sh", "-c", "exit 7"}
+	app, _ := start(t, cfg)
+	app.WaitUntil(5*time.Second, func() bool { return !app.Exists("id:terminal-term-1") })
+	if app.Exists("id:terminal-term-1") {
+		t.Fatal("the quick failure stayed although exit_action is close")
+	}
+}
+
+// TestSplitDirections checks the four context-menu directions place the new
+// pane on the named side of the pane they were opened on.
+func TestSplitDirections(t *testing.T) {
+	for _, c := range []struct {
+		place core.Placement
+		ok    func(first, second core.Bounds) bool
+		name  string
+	}{
+		{core.PlaceLeft, func(first, second core.Bounds) bool { return second.Origin.X < first.Origin.X }, "left"},
+		{core.PlaceRight, func(first, second core.Bounds) bool { return second.Origin.X > first.Origin.X }, "right"},
+		{core.PlaceTop, func(first, second core.Bounds) bool { return second.Origin.Y < first.Origin.Y }, "top"},
+		{core.PlaceBottom, func(first, second core.Bounds) bool { return second.Origin.Y > first.Origin.Y }, "bottom"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			app, a := start(t, config.Default())
+			a.ws.scope.Post(func() { a.splitPaneAt(a.ws.scope, a.ws, a.ws.activeTab(), "term-1", c.place) })
+			app.Settle()
+			first := app.Find("id:terminal-term-1").WindowFrame()
+			second := app.Find("id:terminal-term-2").WindowFrame()
+			if !c.ok(first, second) {
+				t.Fatalf("%s split: first %v, second %v", c.name, first, second)
+			}
+		})
+	}
+}
+
+// TestProgramNotification checks OSC 9 reaches the system's notifications
+// with the terminal's title when the program names none.
+func TestProgramNotification(t *testing.T) {
+	app, a := start(t, config.Default())
+	app.GrantPermission(core.PermissionNotifications)
+	ts, ok := a.Terminal("term-1")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no first terminal")
+	}
+	ts.Term().Feed([]byte("\x1b]9;build finished\x07"))
+	app.WaitUntil(2*time.Second, func() bool { return len(app.Notifications) > 0 })
+	if len(app.Notifications) == 0 {
+		t.Fatal("the notification did not reach the system")
+	}
+	n := app.Notifications[0]
+	if n.Title != "~" || n.Body != "build finished" {
+		t.Fatalf("notification = %+v, want title ~ and body", n)
+	}
+}
+
+// TestMaterialClearsOpaqueChrome checks that an active window material leaves
+// the workspace and pane clear, so the material can show through.
+func TestMaterialClearsOpaqueChrome(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("Xvfb has no compositor, so the platform reports no material")
+	}
+	app, _ := start(t, config.Default(), nsgotest.Environment(core.Environment{
+		Idiom: core.IdiomDesktop, WindowMaterial: core.WindowMaterialMica,
+	}))
+	if bg := app.Find("id:workspace").Style.Background; bg != core.Transparent {
+		t.Fatalf("the workspace background is %v, want transparent", bg)
+	}
+	if bg := app.Find("id:pane-term-1").Style.Background; bg != core.Transparent {
+		t.Fatalf("the pane background is %v, want transparent", bg)
+	}
+}
+
+// TestSplitCards checks a split has no pane header and that closing back to
+// one pane returns the terminal to the full area.
+func TestSplitCards(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+	app.Settle()
+	if app.Exists("id:pane-header-term-1") {
+		t.Fatal("the first pane has a header")
+	}
+	if app.Find("id:pane-term-1").Style.Clip == false {
+		t.Fatal("the split card does not clip its terminal")
+	}
+	first := app.Find("id:terminal-term-1").WindowFrame()
+	second := app.Find("id:terminal-term-2").WindowFrame()
+	if gap := second.Origin.X - (first.Origin.X + first.Size.Width); gap < 6 {
+		t.Fatalf("the split cards have no gap: first %v, second %v", first, second)
+	}
+	shot(t, app, "split-cards")
+	a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, "term-2", 0) })
+	app.Settle()
+	term := app.Find("id:terminal-term-1").WindowFrame()
+	cards := app.Find("id:terminal-area").WindowFrame()
+	if term.Origin != cards.Origin || term.Size != cards.Size {
+		t.Fatalf("the last pane %v does not fill the area %v", term, cards)
+	}
+}
+
+// TestCursorStyleHotSwitch checks applying a new cursor_style changes live
+// terminals in place: output from before the switch stays on screen (the
+// terminal was not restarted), and the shell still answers afterwards.
+func TestCursorStyleHotSwitch(t *testing.T) {
+	app, a := start(t, config.Default())
+	ts, ok := a.sessions.Get("term-1")
+	if !ok {
+		t.Fatal("no session term-1")
+	}
+	typeLine := func(s string) {
+		for _, r := range s {
+			k := string(r)
+			if r == ' ' {
+				k = "space"
+			}
+			if !ts.Term().SendKey(k) {
+				t.Fatalf("SendKey(%q) refused", k)
+			}
+		}
+		if !ts.Term().SendKey("enter") {
+			t.Fatal("SendKey(enter) refused")
+		}
+	}
+	typeLine("echo BEFORE42")
+	app.WaitUntil(5*time.Second, func() bool { return strings.Contains(ts.Term().Text(), "BEFORE42") })
+	cfg := a.cfgValue
+	cfg.Terminal.CursorStyle = "bar"
+	a.SetConfig(cfg)
+	app.Settle()
+	if !strings.Contains(ts.Term().Text(), "BEFORE42") {
+		t.Fatal("the switch restarted the terminal: earlier output is gone")
+	}
+	typeLine("echo AFTER42")
+	app.WaitUntil(5*time.Second, func() bool { return strings.Contains(ts.Term().Text(), "AFTER42") })
+}
+
+// TestSearchBarReducedMotion checks the bar appears and goes at once when
+// the user prefers reduced motion: no slide, no fade-out tail.
+func TestSearchBarReducedMotion(t *testing.T) {
+	app, _ := start(t, config.Default(), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, ReduceMotion: true}))
+	app.Press("id:search-toggle")
+	app.Settle()
+	if !app.Exists("id:search-bar") {
+		t.Fatal("the search bar did not open")
+	}
+	app.Press("id:search-close")
+	app.Settle()
+	if app.Exists("id:search-bar") {
+		t.Fatal("the search bar lingered after close under reduced motion")
+	}
+}
+
+// TestSplitPaneAcceptsInputAtOnce checks the new split pane takes the
+// keyboard immediately, while it is still fading in: what is typed lands in
+// the new terminal and runs there.
+func TestSplitPaneAcceptsInputAtOnce(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+	app.Settle()
+	ts, ok := a.Terminal("term-2")
+	if !ok {
+		t.Fatal("the split made no term-2")
+	}
+	for _, r := range "echo SPLIT42" {
+		k := string(r)
+		if r == ' ' {
+			k = "space"
+		}
+		if !ts.Term().SendKey(k) {
+			t.Fatalf("SendKey(%q) refused", k)
+		}
+	}
+	if !ts.Term().SendKey("enter") {
+		t.Fatal("SendKey(enter) refused")
+	}
+	app.WaitUntil(5*time.Second, func() bool { return strings.Contains(ts.Term().Text(), "SPLIT42") })
+}
+
+// TestSplitFocusReturnsToCreator checks a split pane that exits hands the
+// keyboard to the pane it was split from: term-3 was split from term-2, so
+// term-3's exit activates term-2, not the layout's first pane.
+func TestSplitFocusReturnsToCreator(t *testing.T) {
+	app, a := start(t, config.Default())
+	split := func() {
+		a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+		app.Settle()
+	}
+	split() // term-2, split from term-1
+	split() // term-3, split from term-2
+	tab := a.ws.activeTab()
+	if got := tab.activePanel.Get(); got != "term-3" {
+		t.Fatalf("active = %q, want term-3 after the second split", got)
+	}
+	exit := func(key string) {
+		a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, key, 0) })
+		app.Settle()
+	}
+	exit("term-3")
+	if got := tab.activePanel.Get(); got != "term-2" {
+		t.Fatalf("after term-3 exits active = %q, want its creator term-2", got)
+	}
+	exit("term-2")
+	if got := tab.activePanel.Get(); got != "term-1" {
+		t.Fatalf("after term-2 exits active = %q, want its creator term-1", got)
+	}
+}
+
+// TestSplitFocusClimbsPastExitedCreator checks the best-effort climb: when
+// term-2 (term-3's creator) exits first, term-3's later exit lands on
+// term-1, the nearest surviving ancestor.
+func TestSplitFocusClimbsPastExitedCreator(t *testing.T) {
+	app, a := start(t, config.Default())
+	for range 2 {
+		a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+		app.Settle()
+	}
+	tab := a.ws.activeTab()
+	exit := func(key string) {
+		a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, key, 0) })
+		app.Settle()
+	}
+	exit("term-2")
+	if got := tab.activePanel.Get(); got != "term-3" {
+		t.Fatalf("after inactive term-2 exits active = %q, want term-3 kept", got)
+	}
+	exit("term-3")
+	if got := tab.activePanel.Get(); got != "term-1" {
+		t.Fatalf("after term-3 exits active = %q, want term-1 past its dead creator", got)
+	}
+}
+
+// TestSplitFocusFallbackWhenChainGone checks that with every creator gone,
+// the layout's first surviving pane takes the keyboard instead of a stale
+// or empty key.
+func TestSplitFocusFallbackWhenChainGone(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) }) // term-2 from term-1
+	app.Settle()
+	tab := a.ws.activeTab()
+	// term-3 split from term-1 while term-2 holds the focus.
+	a.ws.scope.Post(func() { a.splitPaneAt(a.ws.scope, a.ws, tab, "term-1", core.PlaceRight) })
+	app.Settle()
+	exit := func(key string) {
+		a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, key, 0) })
+		app.Settle()
+	}
+	exit("term-1")
+	exit("term-3")
+	if got := tab.activePanel.Get(); got != "term-2" {
+		t.Fatalf("active = %q, want the only survivor term-2", got)
+	}
+}
+
+// TestNearestInDirection checks the geometric ranking on synthetic rects:
+// overlapping panes beat nearer disjoint ones, then gap, then centre
+// distance; at the edge there is no wrap.
+func TestNearestInDirection(t *testing.T) {
+	rect := func(x, y, w, h float32) core.Bounds {
+		return core.Bounds{Origin: core.Point{X: core.Points(x), Y: core.Points(y)}, Size: core.Size{Width: core.Points(w), Height: core.Points(h)}}
+	}
+	frames := map[string]core.Bounds{
+		"cur":           rect(0, 100, 100, 100),
+		"near-disjoint": rect(100, 260, 100, 40),
+		"far-overlap":   rect(200, 100, 100, 100),
+		"near-overlap":  rect(100, 0, 100, 300),
+	}
+	if got := nearestInDirection(frames, "cur", 1, 0); got != "near-overlap" {
+		t.Fatalf("right = %q, want near-overlap", got)
+	}
+	delete(frames, "near-overlap")
+	if got := nearestInDirection(frames, "cur", 1, 0); got != "far-overlap" {
+		t.Fatalf("right without near-overlap = %q, want far-overlap (overlap beats the nearer disjoint pane)", got)
+	}
+	if got := nearestInDirection(frames, "cur", 0, 1); got != "near-disjoint" {
+		t.Fatalf("down = %q, want near-disjoint", got)
+	}
+	if got := nearestInDirection(frames, "far-overlap", 1, 0); got != "" {
+		t.Fatalf("right of the rightmost = %q, want none (no wrap)", got)
+	}
+	if got := nearestInDirection(frames, "cur", -1, 0); got != "" {
+		t.Fatalf("left of the leftmost = %q, want none", got)
+	}
+	// Exact ties go to the smaller key, never to map order.
+	delete(frames, "far-overlap")
+	delete(frames, "near-disjoint")
+	frames["bbb"] = rect(100, 100, 100, 100)
+	frames["aaa"] = rect(100, 100, 100, 100)
+	if got := nearestInDirection(frames, "cur", 1, 0); got != "aaa" {
+		t.Fatalf("tied right = %q, want aaa", got)
+	}
+}
+
+// TestDirectionalFocusMovesGeometrically checks Alt+arrows walk a real
+// split layout by geometry: up and down inside the right column, left to
+// the tall pane, and no wrap at the edges.
+func TestDirectionalFocusMovesGeometrically(t *testing.T) {
+	app, a := start(t, config.Default())
+	tab := a.ws.activeTab()
+	a.ws.scope.Post(func() { a.splitPaneAt(a.ws.scope, a.ws, tab, "term-1", core.PlaceRight) })
+	app.Settle()
+	a.ws.scope.Post(func() { a.splitPaneAt(a.ws.scope, a.ws, tab, "term-2", core.PlaceBottom) })
+	app.Settle()
+	active := func() string { return tab.activePanel.Get() }
+	if got := active(); got != "term-3" {
+		t.Fatalf("active = %q, want term-3 after splitting it", got)
+	}
+	key := func(name, want string) {
+		app.Key(name)
+		app.Settle()
+		if got := active(); got != want {
+			t.Fatalf("%s: active = %q, want %q", name, got, want)
+		}
+	}
+	key("alt+up", "term-2")
+	key("alt+left", "term-1")
+	// Both right neighbours are equidistant from the tall pane; the
+	// smaller key wins the tie.
+	key("alt+right", "term-2")
+	key("alt+down", "term-3")
+	// No wrap at the right edge, and nothing below the tall pane.
+	key("alt+right", "term-3")
+	key("alt+left", "term-1")
+	key("alt+down", "term-1")
+}
+
+func absf(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// TestSidebarInnerFadeResting checks the sliding contents' fade at rest:
+// fully shown while the bar is open, faded out once folded (reduced motion
+// makes the fold instant, so the end states are exact).
+func TestSidebarInnerFadeResting(t *testing.T) {
+	app, _ := start(t, config.Default(), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, ReduceMotion: true}))
+	inner := func() *nsgotest.View { return app.Find("id:tab-bar-inner") }
+	if got := inner().Style.Opacity; got != 1 {
+		t.Fatalf("open bar inner opacity = %v, want 1", got)
+	}
+	if got := inner().Style.Transform.TranslateX; got != 0 {
+		t.Fatalf("open bar inner drift = %v, want 0", got)
+	}
+	// The folded end of the fade cannot be queried (a zero-width bar's
+	// views are not mounted), so the curve itself is checked directly.
+	for _, tc := range []struct {
+		frac    float32
+		opacity float32
+		drift   core.Points
+	}{
+		{0, 0, -20},
+		{0.5, 0.625, -10},
+		{0.8, 1, -4},
+		{1, 1, 0},
+	} {
+		o, d := sidebarInnerFade(tc.frac)
+		if absf(o-tc.opacity) > 0.001 || absf(float32(d-tc.drift)) > 0.01 {
+			t.Errorf("sidebarInnerFade(%v) = (%v, %v), want (%v, %v)", tc.frac, o, d, tc.opacity, tc.drift)
+		}
+	}
+}
+
+// TestClampBarWidth checks a dragged sidebar width stays between its
+// usable minimum and its sane maximum.
+func TestClampBarWidth(t *testing.T) {
+	for _, tc := range []struct {
+		in   core.Points
+		want core.Points
+	}{
+		{0, tabBarMinWidth},
+		{100, tabBarMinWidth},
+		{180, 180},
+		{400, 400},
+		{900, tabBarMaxWidth},
+	} {
+		if got := clampBarWidth(tc.in); got != tc.want {
+			t.Errorf("clampBarWidth(%v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestSidebarWidthDragAndReset checks dragging the sidebar's edge handle
+// resizes it live, and double-clicking the handle restores the default
+// width.
+func TestSidebarWidthDragAndReset(t *testing.T) {
+	app, a := start(t, config.Default())
+	if got := a.barWidth.Get(); got != tabBarWidth {
+		t.Fatalf("initial width = %v, want %v", got, core.Points(tabBarWidth))
+	}
+	before := app.Find("id:tab-bar").WindowFrame().Size.Width
+	// Press the handle (its right edge, 8pt wide) and pull 88pt right into
+	// the terminal area, then let go.
+	app.MouseDownAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
+	app.HoverAt("id:terminal-area", core.Point{X: 84, Y: 100})
+	app.MouseUpAt("id:terminal-area", core.Point{X: 84, Y: 100}, core.MouseButtonLeft)
+	app.Settle()
+	if got := a.barWidth.Get(); got != tabBarWidth+88 {
+		t.Fatalf("after drag width = %v, want %v", got, float32(tabBarWidth)+88)
+	}
+	if got := app.Find("id:tab-bar").WindowFrame().Size.Width; got-before != 88 {
+		t.Fatalf("tab bar grew by %v, want 88", got-before)
+	}
+	// A double click on the handle puts the default width back.
+	for range 2 {
+		app.MouseDownAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
+		app.MouseUpAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
+	}
+	app.Settle()
+	if got := a.barWidth.Get(); got != tabBarWidth {
+		t.Fatalf("after double click width = %v, want %v", got, core.Points(tabBarWidth))
+	}
+}
+
+// TestPaneFadeSurvivesThemeFlip checks the first pane still fades in when
+// the theme flips right after startup, rebuilding the window in the same
+// breath: the fade-in is queued on the workspace scope, which the rebuild
+// does not discard, so the pane does not stay invisible.
+func TestPaneFadeSurvivesThemeFlip(t *testing.T) {
+	cfg := config.Default()
+	cfg.Appearance.Theme = "dark"
+	app, a := start(t, cfg)
+	app.Settle()
+	if got := app.Find("id:pane-term-1").Style.Opacity; got != 1 {
+		t.Fatalf("first pane opacity = %v, want 1 after its fade-in", got)
+	}
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+	app.Settle()
+	if got := app.Find("id:pane-term-2").Style.Opacity; got != 1 {
+		t.Fatalf("split pane opacity = %v, want 1 after its fade-in", got)
+	}
+	if got := app.Find("id:pane-term-1").Style.Opacity; got != unfocusedOpacity {
+		t.Fatalf("unfocused pane opacity = %v, want %v", got, unfocusedOpacity)
+	}
+}
+
+// TestSplitSpacingUnified checks the split geometry shares the sidebar's
+// spacing (tabBarPadding) end to end: cards sit that far from the window
+// edge and that far from each other, on both axes.
+func TestSplitSpacingUnified(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+	app.Settle()
+	area := app.Find("id:terminal-area").WindowFrame()
+	p1 := app.Find("id:pane-term-1").WindowFrame()
+	p2 := app.Find("id:pane-term-2").WindowFrame()
+	want := core.Points(tabBarPadding)
+	gaps := map[string]core.Points{
+		"left":    p1.Origin.X - area.Origin.X,
+		"between": p2.Origin.X - (p1.Origin.X + p1.Size.Width),
+		"right":   area.Origin.X + area.Size.Width - (p2.Origin.X + p2.Size.Width),
+		"top":     p1.Origin.Y - area.Origin.Y,
+		"bottom":  area.Origin.Y + area.Size.Height - (p1.Origin.Y + p1.Size.Height),
+	}
+	for name, got := range gaps {
+		if got != want {
+			t.Errorf("%s spacing = %v, want %v (tabBarPadding)", name, got, want)
+		}
+	}
+}

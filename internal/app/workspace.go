@@ -1,0 +1,1385 @@
+package app
+
+import (
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/base/dock"
+	"github.com/nsgo-dev/nsgo/base/terminal"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
+	uiterminal "github.com/nsgo-dev/nsgo/ui/terminal"
+
+	"xtty/internal/config"
+	"xtty/internal/i18n"
+	xtterm "xtty/internal/terminal"
+)
+
+// Workspace is one window: its tabs, the active one, and the global tab bar
+// over the active tab's split tree. Each tab has its own dock area and
+// layout, so switching tabs only switches which split tree shows.
+type Workspace struct {
+	app   *App
+	scope *core.Scope
+	// tabs is the tab list in order; active names the tab shown.
+	tabs   *core.Signal[[]*Tab]
+	active *core.Signal[string]
+	// collapsed hides the tab bar down to a rail holding its toggle.
+	collapsed *core.Signal[bool]
+	// reveal is how much of the bar shows while it slides: 1 shown, 0 hidden.
+	// sliding says a slide is running: the bar then rides over the terminal
+	// at its final size instead of squeezing it frame by frame.
+	reveal  *core.Signal[core.Points]
+	sliding *core.Signal[bool]
+	// searchOpen shows the search bar, which finds in the active terminal;
+	// searchText is what its field holds, and lastQuery what it searched
+	// last, so a new query starts a search and the same one moves through
+	// its matches.
+	searchOpen *core.Signal[bool]
+	searchText *core.Signal[string]
+	// searchReveal is how far the search bar has slid and faded in: the bar
+	// stays mounted while it runs back to 0 on close, so the exit shows.
+	searchReveal *core.Signal[float32]
+	lastQuery    string
+	// topHover reveals the folded window's title bar at the top edge; the
+	// terminal gets the whole window while it is hidden.
+	topHover *core.Signal[bool]
+	// topSuppressed keeps the folded bar hidden after a fold until the
+	// pointer moves again, so folding and the bar's fade read as one motion.
+	topSuppressed *core.Signal[bool]
+	// topReveal fades the folded bar in and out.
+	topReveal *core.Signal[float32]
+	// menuOpen names the pane whose context menu is open, so only that pane's
+	// menu shows and a split icon can close it.
+	menuOpen *core.Signal[string]
+	// searchKeyStop removes the Escape binding the search bar adds while it
+	// is open.
+	searchKeyStop func()
+	// hudText is the size pill's text ("128×40") while it shows after a
+	// resize; hudGen guards its hide timer.
+	hudText  *core.Signal[string]
+	hudGen   int
+	hudStops []func() bool
+	// hudAlpha fades the pill in and out; hudAnimStop cancels a fade in
+	// flight when a resize asks for the opposite one.
+	hudAlpha    *core.Signal[float32]
+	hudAnimStop func()
+	// areaFrame is the terminal area's bounds in the window, reported by
+	// OnLayout; directional focus and the divider overlays turn the
+	// layout tree into pane rects inside it.
+	areaFrame *core.Signal[core.Bounds]
+	// barDragging is a sidebar width drag in flight: barDragX is where the
+	// pointer went down (page points), barDragStart the width then.
+	barDragging  bool
+	barDragX     core.Points
+	barDragStart core.Points
+}
+
+// Tab is one tab: its split tree (a dock area over its own layout), the
+// terminals in it, and the panel with the focus.
+type Tab struct {
+	// key names the tab, after the terminal it opened with, and stays as
+	// its panels come and go.
+	key         string
+	area        *dock.AreaRef
+	layout      *core.Signal[dock.Layout]
+	panels      map[string]dock.PanelOptions
+	activePanel *core.Signal[string]
+	// refs reaches each terminal view, to move the keyboard to it when the
+	// tab or pane changes.
+	refs map[string]*terminal.Ref
+	// count changes when a pane opens or closes, so the card layout rebuilds
+	// with the split.
+	count *core.Signal[int]
+	// hover says the pointer is over the tab, so it shows its close button
+	// like the selected tab does.
+	hover *core.Signal[bool]
+	// fades holds each pane's fade-in progress, created the first time the
+	// pane shows: a new split (or a fresh window) fades in once, and layout
+	// rebuilds or tab switches do not replay it.
+	fades map[string]*core.Signal[float32]
+	// parents says which pane each split was made from, so a pane that
+	// exits can hand the keyboard back to its creator. When a pane goes,
+	// its children climb to its own creator, keeping the chain pointing at
+	// the nearest surviving ancestor.
+	parents map[string]string
+}
+
+// NewWorkspace makes a window's workspace with the settings c holds: a
+// first tab holding one terminal.
+func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
+	w := &Workspace{app: a, scope: cx,
+		tabs:       core.NewSignalFunc(cx, nil, sameTabs),
+		active:     core.NewSignal(cx, ""),
+		collapsed:  core.NewSignal(cx, false),
+		reveal:     core.NewSignal(cx, core.Points(1)),
+		sliding:    core.NewSignal(cx, false),
+		searchOpen: core.NewSignal(cx, false), searchReveal: core.NewSignal(cx, float32(0)),
+		searchText: core.NewSignal(cx, ""),
+		topHover:   core.NewSignal(cx, false), topReveal: core.NewSignal(cx, float32(0)),
+		topSuppressed: core.NewSignal(cx, false),
+		hudText:       core.NewSignal(cx, ""), hudAlpha: core.NewSignal(cx, float32(0)),
+		menuOpen: core.NewSignal(cx, ""), areaFrame: core.NewSignal(cx, core.Bounds{})}
+	w.newTab(c, "")
+	// The window controls follow the folded title bar: hidden while the bar is
+	// hidden, shown with it on hover, and shown whenever the sidebar is open.
+	cx.Effect(func() {
+		hidden := w.collapsed.Get() && !w.topHover.Get()
+		desktop.SetWindowControls(cx, desktop.WindowControls{Hidden: hidden})
+	})
+	// The bar slides at the shell's pace and easing, a frame at a time as
+	// ui.SidebarShell's inset variant does: only the bar moves, so the
+	// terminal is resized once, when the slide starts or ends.
+	var stopSlide func()
+	cx.Effect(func() {
+		collapsed := w.collapsed.Get()
+		if stopSlide != nil {
+			stopSlide()
+			stopSlide = nil
+		}
+		from := core.Untracked(cx, w.reveal.Get)
+		to := core.Points(1)
+		if collapsed {
+			to = 0
+		}
+		if from == to {
+			return
+		}
+		cx.Untrack(func() {
+			w.topSuppressed.Set(collapsed)
+			if cx.Env().ReduceMotion() {
+				w.reveal.Set(to)
+				w.showSizeHUD()
+				return
+			}
+			w.sliding.Set(true)
+			stopSlide = cx.Animate(sidebarSlide, core.EaseInOut, func(p float64) {
+				w.reveal.Set(from + (to-from)*core.Points(p))
+				if p == 1 {
+					w.sliding.Set(false)
+					w.showSizeHUD()
+				}
+			})
+		})
+	})
+	// A window resize shows the active terminal's size, then lets it go.
+	cx.Effect(func() {
+		_ = cx.Env().Window()
+		cx.Untrack(func() { w.showSizeHUD() })
+	})
+	// The folded bar fades in on hover and out when the pointer leaves or the
+	// sidebar comes back.
+	var stopTop func()
+	cx.Effect(func() {
+		show := w.collapsed.Get() && w.topHover.Get() && !w.topSuppressed.Get() && w.reveal.Get() == 0
+		from := core.Untracked(cx, w.topReveal.Get)
+		target := float32(0)
+		if show {
+			target = 1
+		}
+		if from == target {
+			return
+		}
+		if stopTop != nil {
+			stopTop()
+			stopTop = nil
+		}
+		cx.Untrack(func() {
+			if cx.Env().ReduceMotion() {
+				w.topReveal.Set(target)
+				return
+			}
+			stopTop = cx.Animate(topBarSlide, core.EaseOut, func(p float64) {
+				w.topReveal.Set(from + (target-from)*float32(p))
+			})
+		})
+	})
+	// The search bar slides and fades in on open and back out on close; it
+	// stays mounted while it fades out, so the exit can be seen.
+	var stopSearch func()
+	cx.Effect(func() {
+		open := w.searchOpen.Get()
+		from := core.Untracked(cx, w.searchReveal.Get)
+		target, dur, easing := float32(0), searchHide, core.EaseIn
+		if open {
+			target, dur, easing = 1, searchShow, core.EaseOut
+		}
+		if from == target {
+			return
+		}
+		if stopSearch != nil {
+			stopSearch()
+			stopSearch = nil
+		}
+		cx.Untrack(func() {
+			if cx.Env().ReduceMotion() {
+				w.searchReveal.Set(target)
+				return
+			}
+			stopSearch = cx.Animate(dur, easing, func(p float64) {
+				w.searchReveal.Set(from + (target-from)*float32(p))
+			})
+		})
+	})
+	// Escape closes the search bar before it goes back from the window.
+	cx.OnBackPress(func() bool {
+		if !w.searchOpen.Get() {
+			return false
+		}
+		w.closeSearch()
+		return true
+	})
+	return w
+}
+
+// sameTabs compares tab lists by their tabs' keys, as tabs hold maps and so
+// are not comparable.
+func sameTabs(a, b []*Tab) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].key != b[i].key {
+			return false
+		}
+	}
+	return true
+}
+
+// tab returns the tab named key, or nil.
+func (w *Workspace) tab(key string) *Tab {
+	for _, t := range w.tabs.Get() {
+		if t.key == key {
+			return t
+		}
+	}
+	return nil
+}
+
+// activeTab returns the tab shown, or nil.
+func (w *Workspace) activeTab() *Tab { return w.tab(w.active.Get()) }
+
+// tabOfPanel returns the tab holding panel key, or nil.
+func (w *Workspace) tabOfPanel(key string) *Tab {
+	for _, t := range w.tabs.Get() {
+		if _, ok := t.panels[key]; ok {
+			return t
+		}
+	}
+	return nil
+}
+
+// newTab appends a tab holding one terminal, in dir (the home directory
+// when empty), and shows it.
+func (w *Workspace) newTab(c config.Config, dir string) *Tab {
+	key := w.app.sessions.NewKey()
+	t := &Tab{key: key, area: &dock.AreaRef{}, panels: map[string]dock.PanelOptions{},
+		activePanel: core.NewSignal(w.scope, key), refs: map[string]*terminal.Ref{key: &terminal.Ref{}},
+		count: core.NewSignal(w.scope, 1), hover: core.NewSignal(w.scope, false), fades: map[string]*core.Signal[float32]{},
+		parents: map[string]string{}}
+	l := dock.Layout{Center: dock.Tabs(key)}
+	// A layout holds splits of panels, which are not comparable: compare
+	// them by what they draw.
+	t.layout = core.NewSignalFunc(w.scope, l, func(a, b dock.Layout) bool { return reflect.DeepEqual(a, b) })
+	// A terminal that fails to start keeps its panel, which shows the error
+	// with a restart button, rather than leaving a blank window.
+	_, _ = w.app.NewTerminal(w.scope, w, key, c, dir)
+	t.panels[key] = dock.PanelOptions{}
+	if len(w.tabs.Get()) > 0 {
+		w.animateTabList()
+	}
+	w.tabs.Update(func(ts []*Tab) []*Tab { return append(ts, t) })
+	w.active.Set(key)
+	return t
+}
+
+// Node renders the workspace: the window chrome, the active tab's split
+// tree, and the search bar.
+func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
+	content := core.Each(func() []*Tab { return w.tabs.Get() }, func(t *Tab) string { return t.key },
+		func(cx *core.Scope, tf func() *Tab, _ func() int) core.Node {
+			t := tf()
+			// Only the active tab builds its dock tree; the others are empty
+			// placeholders in the same frame, so a background program's
+			// terminal is not kept laid out (and snapshotted) for nothing.
+			// The session and its scrollback live outside the view, so
+			// switching back mounts the terminal at its full size again.
+			return core.View{TestID: "tab-content-" + t.key, StyleFunc: func() core.Style {
+				s := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0),
+					MinWidth: core.Pt(0), MinHeight: core.Pt(0)}
+				if t.count.Get() > 1 {
+					s.Padding = core.All(8)
+				}
+				if w.active.Get() != t.key {
+					s.PointerEvents = core.PointerEventsNone
+				} else {
+					s.ZIndex = 1
+				}
+				return s
+			}, Children: []core.Node{
+				core.Show{When: func() bool { return w.active.Get() == t.key },
+					Then: func(*core.Scope) core.Node { return t.node(cx, w, c) }},
+			}}
+		})
+	// The tabs stack in this area; the dock and the pane add their card look
+	// only once there is a split. The search bar floats over the bottom of
+	// the area, so it takes no room from the terminal while it is open.
+	area := core.View{TestID: "terminal-area", OnLayout: func(b core.Bounds) {
+		if b != w.areaFrame.Get() {
+			w.areaFrame.Set(b)
+		}
+	}, OnMouseEnter: func(core.MouseEvent) { w.topHover.Set(false) },
+		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+		Style:   core.Style{FlexGrow: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Position: core.Relative, Overflow: core.Hidden},
+		Children: []core.Node{content, core.Show{When: func() bool { return w.searchOpen.Get() || w.searchReveal.Get() > 0 }, Then: func(cx *core.Scope) core.Node { return w.searchBar(cx) }},
+			core.Show{When: func() bool { return w.hudText.Get() != "" },
+				Then: func(*core.Scope) core.Node { return w.sizeHUD(cx) }}}}
+	// The tab bar slides to nothing while its hot zone waits; the terminal
+	// keeps the whole window while the bar is gone.
+	children := []core.Node{w.tabBar(cx), area,
+		core.Show{When: func() bool { return w.collapsed.Get() || w.topReveal.Get() > 0 },
+			Then: func(*core.Scope) core.Node { return w.collapsedTitlebar(cx) }},
+	}
+	// The window background is an accent tint over the theme, or clear when
+	// the window material shows behind it.
+	bg := workspaceBackground(cx)
+	return core.View{TestID: "workspace", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
+		Style: core.Style{Direction: core.Row, FlexGrow: 1, Position: core.Relative, Background: bg},
+		// The sidebar width drag is tracked here, at the root: the pointer
+		// may leave the thin handle mid-drag, but never the window.
+		OnMouseMove: func(ev core.MouseEvent) {
+			if w.barDragging {
+				w.setBarWidth(w.barDragStart+(ev.PagePosition.X-w.barDragX), false)
+			}
+		},
+		OnPressUp: func(core.PressEvent) {
+			if w.barDragging {
+				w.barDragging = false
+				w.app.saveBarWidth()
+			}
+		},
+		Children: children}
+}
+
+// sizeHUD is the transient grid-size pill at the terminal area's bottom
+// centre, shown while a resize settles.
+func (w *Workspace) sizeHUD(cx *core.Scope) core.Node {
+	colors := cx.Palette()
+	return core.View{StyleFunc: func() core.Style {
+		return core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(12), Opacity: core.Alpha(w.hudAlpha.Get()),
+			Direction: core.Row, JustifyContent: core.JustifyCenter, PointerEvents: core.PointerEventsNone, ZIndex: 10}
+	},
+		Children: []core.Node{core.View{
+			StyleFunc: func() core.Style {
+				return ui.FinOf(cx).Glass().Over(core.Style{Height: core.Pt(26), Padding: core.Symmetric(0, 9),
+					CornerRadius: 13, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+					BorderWidth: 0, Background: ui.Alpha(chromeSurface(cx, 0.06), 0.92)})
+			},
+			Children: []core.Node{core.Text{ContentFunc: w.hudText.Get, TestID: "size-hud",
+				Style:     core.Style{FontSize: 10.5, FontWeight: core.FontWeightSemibold, FontFamily: ui.Mono, FontVariant: core.FontTabularNums},
+				StyleFunc: func() core.Style { return core.Style{Color: colors.Text} }}},
+		}}}
+}
+
+// showSizeHUD flashes the active terminal's grid size in the bottom pill,
+// hiding it again after a short pause without another resize.
+func (w *Workspace) showSizeHUD() {
+	t := w.activeTab()
+	if t == nil {
+		return
+	}
+	ts, ok := w.app.Terminal(t.activePanel.Get())
+	if !ok || ts.Term() == nil {
+		return
+	}
+	cols, rows := ts.Term().Size()
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	w.hudGen++
+	gen := w.hudGen
+	w.hudText.Set(fmt.Sprintf("%d×%d", cols, rows))
+	for _, stop := range w.hudStops {
+		stop()
+	}
+	w.hudStops = w.hudStops[:0]
+	w.setHUDAlpha(1, hudFadeIn, core.EaseOut)
+	w.hudStops = append(w.hudStops,
+		w.scope.AfterFunc(hudDwell, func() {
+			if w.hudGen == gen {
+				w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
+			}
+		}),
+		w.scope.AfterFunc(hudDwell+hudFadeOut+20*time.Millisecond, func() {
+			if w.hudGen == gen {
+				w.hudText.Set("")
+			}
+		}))
+}
+
+// setHUDAlpha fades the size pill to to over d, cancelling a fade in flight.
+func (w *Workspace) setHUDAlpha(to float32, d time.Duration, e core.Curve) {
+	if w.hudAnimStop != nil {
+		w.hudAnimStop()
+		w.hudAnimStop = nil
+	}
+	if w.scope.Env().ReduceMotion() {
+		w.hudAlpha.Set(to)
+		return
+	}
+	from := w.hudAlpha.Get()
+	w.hudAnimStop = w.scope.Animate(d, e, func(p float64) {
+		w.hudAlpha.Set(from + (to-from)*float32(p))
+	})
+}
+
+// refocusActive gives the keyboard back to the active tab's focused pane,
+// after a press on the folded chrome took it away.
+func (w *Workspace) refocusActive() {
+	if t := w.activeTab(); t != nil {
+		w.focusPanel(t, t.activePanel.Get())
+	}
+}
+
+// collapsedTitlebar is the folded window's top chrome: an invisible hot
+// strip at the top edge reveals a title bar with the toggle, the active tab's
+// title and the platform's window controls. The terminal keeps the whole window
+// while it is hidden.
+func (w *Workspace) collapsedTitlebar(cx *core.Scope) core.Node {
+	hot := core.View{TestID: "titlebar-hot-zone", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
+		OnMouseEnter: func(core.MouseEvent) { w.topHover.Set(true) },
+		OnMouseMove:  func(core.MouseEvent) { w.topSuppressed.Set(false) },
+		// A press here belongs to the window's chrome, not the terminal
+		// below: swallow it and give the key focus back to the active pane,
+		// which the press just took it from. The drag still moves the
+		// window, and NoFocus keeps the strip out of the keyboard's stops.
+		OnPress:     func(core.PressEvent) {},
+		OnPressDown: func(core.PressEvent) { w.refocusActive() }, NoFocus: true,
+		Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Height: core.Pt(20),
+			ZIndex: 60}}
+	bar := core.Show{When: func() bool { return w.topReveal.Get() > 0 }, Then: func(cx *core.Scope) core.Node {
+		name := core.Text{ContentFunc: w.windowTitle, MaxLines: 1, TestID: "window-title",
+			Style:     core.Style{FlexGrow: 1, AlignSelf: core.AlignCenter, FontSize: 13, FontWeight: core.FontWeightMedium, TextAlign: core.TextAlignCenter},
+			StyleFunc: func() core.Style { return core.Style{Color: mutedInk(cx)} }}
+		return core.View{TestID: "titlebar", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
+			// Swallow presses here: without them the folded bar is transparent
+			// to the terminal under it and a click there focuses that pane.
+			// NoFocus keeps the bar out of the keyboard's stops, and the
+			// press gives the key focus back to the active pane.
+			OnPress:     func(core.PressEvent) {},
+			OnPressDown: func(core.PressEvent) { w.refocusActive() }, NoFocus: true,
+			StyleFunc: func() core.Style {
+				// One surface runs behind the platform's own buttons, so the bar
+				// and the controls read as one title bar.
+				// The glass finish frosts the terminal behind the bar: the
+				// window material shows through the terminal's own alpha,
+				// blurred by the finish over it.
+				return ui.FinOf(cx).Glass().Over(core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0),
+					Height: core.Pt(collapsedTitleBarHeight), ZIndex: 70, Direction: core.Row, AlignItems: core.AlignCenter,
+					Padding: core.Edges{Left: 6 + desktop.TitleBar(cx).Left, Right: 8},
+					Opacity: core.Alpha(w.topReveal.Get()), BorderWidth: 0,
+					Background: ui.Alpha(chromeSurface(cx, 0.06), 0.92)})
+			},
+			Children: []core.Node{w.toggleButton(cx), name}}
+	}}
+	return core.View{Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0),
+		ZIndex: 60, PointerEvents: core.PointerEventsBoxNone}, Children: []core.Node{hot, bar}}
+}
+
+// node renders one tab's split tree: its dock area with the global tab bar
+// doing the tab switching, so each group's own tab bar is hidden.
+func (t *Tab) node(cx *core.Scope, w *Workspace, c config.Config) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		split := t.count.Get() > 1
+		area := dock.Area{
+			Ref:            t.area,
+			Layout:         t.layout.Get,
+			OnLayoutChange: t.layout.Set,
+			Panels:         t.panels,
+			Style:          core.Style{FlexGrow: 1},
+			ContentStyle:   core.Style{FlexGrow: 1},
+			GroupStyleFunc: func() core.Style {
+				return core.Style{Direction: core.Row, FlexGrow: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)}
+			},
+			// The window's tab bar switches tabs; a group's own bar would repeat
+			// them per split, so it takes no room and shows nothing.
+			TabBarStyleFunc: func() core.Style { return core.Style{Display: core.DisplayNone} },
+			// The panes are cards on one background: the gap between them is
+			// the divider, so the handle itself draws nothing.
+			HandleStyleFunc: func() core.Style {
+				if !split {
+					return core.Style{}
+				}
+				return core.Style{Background: core.Transparent}
+			},
+			// The card's fill and rim, only once there is a split: a single pane
+			// fills the window.
+			DockStyleFunc: func() core.Style { return core.Style{FlexGrow: 1} },
+			RenderPanel:   func(cx *core.Scope, key string) core.Node { return w.panel(cx, t, key, c, split) },
+			OnPanelActiveChange: func(key string, active bool) {
+				if active {
+					t.activePanel.Set(key)
+				}
+			},
+			OnPanelRemove: func(key string) {
+				// A panel the dock dropped (a drag to nowhere, say): forget it,
+				// and close its tab when it was the last.
+				cx.Post(func() { w.panelGone(cx, t, key) })
+			},
+		}
+		if !split {
+			return area
+		}
+		// Pull the whole dock back by splitWrapperShift: the dock insets
+		// split content by dockSplitInset of its own, and the cards must
+		// land one shared spacing (tabBarPadding) from the window edge,
+		// as they are from each other. The overflow is clipped by the
+		// terminal area.
+		return core.View{Style: core.Style{FlexGrow: 1, Margin: core.All(-splitWrapperShift)}, Children: []core.Node{area}}
+	})
+}
+
+// panel renders one terminal, dimmed when it is not its tab's focused panel
+// and the tab is split, or the error placeholder when it failed. A single
+// pane fills its tab; a split gives each pane the card look.
+func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, split bool) core.Node {
+	ts, ok := w.app.Terminal(key)
+	if !ok {
+		return core.View{Style: core.Style{FlexGrow: 1}}
+	}
+	// A restart replaces the terminal behind the same panel: read its
+	// generation so the view renders again.
+	ts.Gen()
+	if msg := ts.Err(); msg != "" {
+		return w.errorPanel(cx, key, msg)
+	}
+	fade := t.fades[key]
+	if fade == nil {
+		fade = core.NewSignal(cx, float32(0))
+		if cx.Env().ReduceMotion() {
+			fade.Set(1)
+		} else {
+			// On the workspace scope, not this build's: a rebuild that
+			// discards the build scope within the same frame (the theme
+			// flipping at startup, say) would drop a Post queued on it,
+			// leaving the pane invisible forever. The workspace scope
+			// itself is never discarded while the window lives.
+			w.scope.Post(func() { fade.Set(1) })
+		}
+		t.fades[key] = fade
+	}
+	style := func() core.Style {
+		dim := unfocusedOpacity
+		bg := cx.Palette().Background
+		if !split && desktop.ShowsMaterial(cx) {
+			// A single pane fills with the terminal's own alpha, so the
+			// material shows behind it. Split cards stay opaque; the gaps
+			// around them carry the material.
+			bg = core.Transparent
+		}
+		if !split {
+			return core.Style{FlexGrow: 1, Overflow: core.Hidden, Background: bg,
+				Opacity: core.Alpha(fade.Get()), Transition: fadeTransition(cx, paneFade)}
+		}
+		o := float32(dim)
+		if t.activePanel.Get() == key && w.active.Get() == t.key {
+			o = 1
+		}
+		o *= fade.Get()
+		// No rim: the dimming alone marks the unfocused panes, and the
+		// margin gap sets the cards apart.
+		return core.Style{FlexGrow: 1, Opacity: core.Alpha(o), Margin: core.All(splitCardMargin), CornerRadius: 8,
+			Overflow: core.Hidden, Background: bg, Transition: fadeTransition(cx, paneFade)}
+	}
+	ref := t.refs[key]
+	termView := uiterminal.View{Terminal: ts.Term(), TestID: "terminal-" + key, AutoFocus: t.activePanel.Get() == key && w.active.Get() == t.key,
+		Ref: ref, Label: w.tabTitle(t),
+		// A click gives a pane the keyboard without always making it the
+		// group's displayed tab: the focus itself says which pane is active,
+		// so the others dim.
+		OnFocus:            func() { t.activePanel.Set(key) },
+		AllowClipboardRead: c.Terminal.ClipboardRead, AllowClipboardWrite: true,
+		// The app's shortcuts pass the terminal's own bindings, so they
+		// still work while its input has the focus.
+		PassKeys: appPassKeys,
+		// The app's context menu supplies the terminal's editing items too.
+		RightClickAction: terminal.RightClickIgnore,
+		Font:             core.Font{Family: c.Font.Family, Size: core.Points(c.Font.Size)},
+		// Two points around the grid, Ghostty's default padding. (NSGo's
+		// zero would fall back to its own 6/4 default instead.)
+		Padding: terminal.Padding{X: 2, Y: 2},
+		Style:   core.Style{FlexGrow: 1},
+	}
+	if desktop.ShowsMaterial(cx) {
+		light, dark := terminal.LightTheme(), terminal.DarkTheme()
+		light.Background = tint(light.Background, materialTerminalOpacity)
+		dark.Background = tint(dark.Background, materialTerminalOpacity)
+		termView.Theme, termView.DarkTheme = light, dark
+	}
+	item := func(id string, label i18n.Msg, icon func() *core.SVG, disabled func() bool, fn func()) core.Node {
+		return ui.MenuItem{Text: i18n.T(cx, label), Icon: icon, TestID: id + "-menu-" + key,
+			Disabled: disabled, OnSelect: fn}
+	}
+	splitButton := func(id string, place core.Placement, label i18n.Msg, icon func() *core.SVG) core.Node {
+		return ui.IconButton{Icon: icon, Label: i18n.T(cx, label), TestID: "split-" + id + "-menu-" + key,
+			Size: shellButtonSize, IconSize: shellIconSize, Tint: func() core.Color { return cx.Palette().Text },
+			OnPress: func() {
+				w.menuOpen.Set("")
+				w.app.splitPaneAt(cx, w, t, key, place)
+			}}
+	}
+	// The four split buttons sit edge to edge, like the tab bar's own:
+	// with 32pt buttons any gap reads as a hole between the glyphs.
+	splitRow := core.View{Style: core.Style{Direction: core.Row,
+		JustifyContent: core.JustifyStart, Padding: core.Symmetric(2, 4)}, Children: []core.Node{
+		splitButton("left", core.PlaceLeft, i18n.SplitLeft, lucide.PanelLeft),
+		splitButton("up", core.PlaceTop, i18n.SplitUp, lucide.PanelTop),
+		splitButton("down", core.PlaceBottom, i18n.SplitDown, lucide.PanelBottom),
+		splitButton("right", core.PlaceRight, i18n.SplitRight, lucide.PanelRight),
+	}}
+	menu := base.ContextMenu{Style: core.Style{FlexGrow: 1}, Trigger: termView,
+		Open: func() bool { return w.menuOpen.Get() == key },
+		OnOpenChange: func(open bool, _ base.Reason) {
+			if open {
+				w.menuOpen.Set(key)
+			} else if w.menuOpen.Get() == key {
+				w.menuOpen.Set("")
+			}
+		},
+		PopupStyleFunc: func() core.Style {
+			return ui.FinOf(cx).Menu().Over(core.Style{Padding: core.All(4),
+				CornerRadius: ui.RadiusControl + 2, BorderWidth: 1, Color: ui.ColorsOf(cx).Text()})
+		},
+		Children: []core.Node{
+			splitRow,
+			ui.MenuSeparator{},
+			item("copy", i18n.Copy, lucide.Copy, func() bool { return ref == nil || !ref.Selected() }, func() { ref.Copy() }),
+			item("paste", i18n.Paste, lucide.ClipboardPaste, func() bool { return ref == nil }, func() { ref.Paste() }),
+			item("select-all", i18n.SelectAll, lucide.CheckCheck, func() bool { return ref == nil }, func() { ref.SelectAll() }),
+			item("clear", i18n.Clear, lucide.Eraser, func() bool { return ref == nil }, func() { ref.Perform(terminal.ClearScreen, 0) }),
+		}}
+	return core.View{TestID: "pane-" + key, StyleFunc: style, Children: []core.Node{menu}}
+}
+
+// errorPanel is a terminal that failed to start: its error and a button to
+// try again.
+func (w *Workspace) errorPanel(cx *core.Scope, key, msg string) core.Node {
+	colors := cx.Palette()
+	fade := core.NewSignal(cx, float32(0))
+	if cx.Env().ReduceMotion() {
+		fade.Set(1)
+	} else {
+		w.scope.Post(func() { fade.Set(1) })
+	}
+	button := func(id, label string, fn func()) core.Node {
+		return base.Button{TestID: id + "-" + key, Label: label, OnPress: func(core.PressEvent) { fn() },
+			Style: core.Style{MinHeight: core.Pt(30), Padding: core.Symmetric(5, 12), CornerRadius: 6,
+				AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: colors.SurfacePressed,
+				Hover: &core.Style{Background: colors.SurfaceHover}},
+			Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: 13}, StyleFunc: func() core.Style {
+				return core.Style{Color: colors.Text}
+			}}}}
+	}
+	return core.View{TestID: "terminal-error-" + key, StyleFunc: func() core.Style {
+		return core.Style{FlexGrow: 1, Direction: core.Column, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+			Opacity: core.Alpha(fade.Get()), Transition: fadeTransition(cx, panelFade),
+			Gap: 12, Padding: core.All(24), Background: colors.Background}
+	}, Children: []core.Node{
+		core.Text{Content: i18n.T(cx, i18n.StartupFailed), Style: core.Style{FontSize: 15, FontWeight: core.FontWeightMedium},
+			StyleFunc: func() core.Style { return core.Style{Color: colors.Text} }},
+		core.Text{Content: msg, MaxLines: 8, Style: core.Style{FontSize: 13, MaxWidth: core.Pt(560)},
+			StyleFunc: func() core.Style { return core.Style{Color: mutedInk(cx)} }},
+		core.View{Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter}, Children: []core.Node{
+			button("restart-terminal", i18n.T(cx, i18n.Restart), func() { w.app.restartPanel(cx, w, key) }),
+		}},
+	}}
+}
+
+// appPassKeys are the single strokes the terminal leaves to the app while
+// its input has the focus: the window's shortcuts, or the terminal's own
+// bindings would take them first. They use core's key names.
+var appPassKeys = []string{
+	"ctrl+shift+t", "ctrl+shift+w", "ctrl+shift+e", "ctrl+shift+d", "ctrl+shift+n", "ctrl+shift+f",
+	"ctrl+tab", "ctrl+shift+tab", "ctrl+pageup", "ctrl+pagedown",
+	"alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9",
+	"alt+left", "alt+right", "alt+up", "alt+down",
+}
+
+// Tab bar metrics: the fixed left bar's width and the padding around its
+// items.
+const (
+	// tabBarWidth is the sidebar's default width; dragged between
+	// tabBarMinWidth and tabBarMaxWidth, double-clicked back to this.
+	tabBarWidth    = 180
+	tabBarMinWidth = 140
+	tabBarMaxWidth = 400
+	tabBarPadding  = 6
+	// The split geometry shares the sidebar's spacing (tabBarPadding)
+	// end to end: cards sit that far from the window edge and that far
+	// from each other, each card contributing half of the inter-card gap.
+	// dockSplitInset is the dock's own inset around split content
+	// (measured; the dock exposes no override), and splitWrapperShift
+	// pulls the area back by the difference so the nearest card lands
+	// one shared spacing from the edge:
+	// dockSplitInset - splitWrapperShift + splitCardMargin == tabBarPadding.
+	splitCardMargin   = tabBarPadding / 2
+	dockSplitInset    = 8
+	splitWrapperShift = dockSplitInset - tabBarPadding + splitCardMargin
+)
+
+// sidebarSlide is ui.SidebarShell's plain-variant slide; topBarSlide is the
+// folded bar's fade. The search bar and the size pill slide and fade on the
+// same scale: quick feedback in ~120-160ms, exits a touch shorter.
+const (
+	sidebarSlide = 220 * time.Millisecond
+	topBarSlide  = 120 * time.Millisecond
+	searchShow   = 160 * time.Millisecond
+	searchHide   = 140 * time.Millisecond
+	hudFadeIn    = 120 * time.Millisecond
+	hudFadeOut   = 150 * time.Millisecond
+	hudDwell     = 900 * time.Millisecond
+	paneFade     = 120 * time.Millisecond
+	panelFade    = 180 * time.Millisecond
+)
+
+// fadeTransition is the platform-run opacity fade for a style flip (focus
+// dimming, a close button appearing): no per-frame work here, and nothing
+// at all when the user prefers reduced motion.
+// animateTabList arms the layout animation for the next commit so a tab
+// joining or leaving slides its neighbours instead of jumping them. It is
+// the platform's compositor-side layout animation; reduced motion skips it.
+func (w *Workspace) animateTabList() {
+	if w.scope.Env().ReduceMotion() {
+		return
+	}
+	w.scope.AnimateLayout(core.LayoutAnimation{
+		Create: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: 180 * time.Millisecond},
+		Update: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: 200 * time.Millisecond},
+		Delete: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: 150 * time.Millisecond},
+	})
+}
+
+func fadeTransition(cx *core.Scope, d time.Duration) core.Transition {
+	if cx.Env().ReduceMotion() {
+		return core.Transition{}
+	}
+	return core.Transition{Duration: d, Easing: core.EaseOut, Properties: core.TransitionOpacity}
+}
+
+// TitleBarHeight is the room the platform's window controls take at the top,
+// which main.go gives nsgo.WindowTitleBar.
+const TitleBarHeight core.Points = 40
+
+// The folded bar is as tall as the platform's title bar, so the toggle and
+// the platform's own buttons share one center line.
+const collapsedTitleBarHeight = TitleBarHeight
+
+// The shell's icon buttons are 32 points across with a 16.25-point glyph;
+// the window's own buttons use the same geometry and the text color.
+const (
+	shellButtonSize core.Points = 32
+	shellIconSize   core.Points = 16.25
+)
+
+const (
+	// materialTerminalOpacity leaves the terminal's own background readable
+	// while the window material tints it.
+	materialTerminalOpacity float32 = 0.80
+	// Unfocused panes dim to this opacity over the workspace: Ghostty's
+	// unfocused-split-opacity default, where the dimming stays a clear
+	// step below the focused pane without dropping its text under
+	// readable contrast. A lone pane is never dimmed. Fixed: not a setting.
+	unfocusedOpacity float32 = 0.7
+)
+
+// workspaceBackground is the window's base fill: an accent tint over the
+// theme, or clear when the window material shows behind it.
+func workspaceBackground(cx *core.Scope) core.Color {
+	if desktop.ShowsMaterial(cx) {
+		return core.Transparent
+	}
+	colors := cx.Palette()
+	return opaque(colors.Background, colors.Accent, 0.06)
+}
+
+// sidebarBackground is the tab bar's own ground: the workspace tone one
+// step toward the theme's ink, so the bar reads as its own surface against
+// the terminal beside it (the plain workspace tone measured only ~1.08:1
+// against the terminal ground, in both themes). Clear under the window
+// material, like the workspace, where the terminal's own alpha separates
+// the two instead.
+func sidebarBackground(cx *core.Scope) core.Color {
+	if desktop.ShowsMaterial(cx) {
+		return core.Transparent
+	}
+	colors := cx.Palette()
+	base := opaque(colors.Background, colors.Accent, 0.06)
+	if cx.Env().Dark() {
+		return opaque(base, colors.Text, 0.06)
+	}
+	return opaque(base, ui.Black(1), 0.04)
+}
+
+// mutedInk is secondary text on chrome grounds (the sidebar, the search
+// bar's glass, an error panel). The palette's muted ink is its text at
+// 55% alpha, which measures under WCAG AA on those grounds; this raises
+// the alpha until it clears 4.5:1 there while staying visibly below full
+// text. The alphas are solved per theme: the same alpha lands darker on
+// a light ground than on a dark one.
+func mutedInk(cx *core.Scope) core.Color {
+	alpha := float32(0.72)
+	if cx.Env().Dark() {
+		alpha = 0.65
+	}
+	return tint(cx.Palette().Text, alpha)
+}
+
+// chromeSurface is an opaque accent-tinted surface for chrome floating over
+// the terminal: the folded title bar and the find bar.
+func chromeSurface(cx *core.Scope, alpha float32) core.Color {
+	colors := cx.Palette()
+	return opaque(colors.Background, colors.Accent, alpha)
+}
+
+// tint is c at alpha, for layers over what is behind them: the tab bar's
+// fills are the accent faded, so they follow the desktop's accent.
+func tint(c core.Color, alpha float32) core.Color { return core.RGBA(uint32(c)>>8, alpha) }
+
+// opaque blends c at alpha over base and returns an opaque color: what a
+// tinted layer looks like on a solid window, without seeing through it.
+func opaque(base, c core.Color, alpha float32) core.Color {
+	mix := func(shift uint) uint32 {
+		b := float32((uint32(base) >> shift) & 0xff)
+		x := float32((uint32(c) >> shift) & 0xff)
+		return uint32(b*(1-alpha)+x*alpha+0.5) & 0xff
+	}
+	return core.Color(mix(24)<<24 | mix(16)<<16 | mix(8)<<8 | 0xff)
+}
+
+// toggleIcon is the tab bar toggle's icon and whether the bar is collapsed.
+func toggleIcon(collapsed bool) func() *core.SVG {
+	if collapsed {
+		return lucide.PanelLeftOpen
+	}
+	return lucide.PanelLeftClose
+}
+
+// toggleButton shows or hides the tab bar: the button at the window's top
+// left, which stays there while the bar does.
+func (w *Workspace) toggleButton(cx *core.Scope) core.Node {
+	label := i18n.T(cx, i18n.HideTabBar)
+	if w.collapsed.Get() {
+		label = i18n.T(cx, i18n.ShowTabBar)
+	}
+	return ui.IconButton{Icon: toggleIcon(w.collapsed.Get()), Label: label, TestID: "tab-bar-toggle",
+		Size: shellButtonSize, IconSize: shellIconSize, Tint: func() core.Color { return cx.Palette().Text },
+		OnPress: func() {
+			w.topHover.Set(false)
+			w.collapsed.Update(func(b bool) bool { return !b })
+		}}
+}
+
+// tabBar is the window's one tab bar, fixed on the left: its controls, the
+// tabs, and the search button. Its blank room drags the
+// window.
+func (w *Workspace) tabBar(cx *core.Scope) core.Node {
+	colors := cx.Palette()
+	iconTint := func() core.Color { return colors.Text }
+
+	// The bar keeps its full width inside the slot: at rest the slot is the
+	// bar's width (or nothing when folded), and while sliding the slot rides
+	// over the terminal and translates instead.
+	tabs := core.Each(w.tabs.Get, func(t *Tab) string { return t.key },
+		func(cx *core.Scope, t func() *Tab, _ func() int) core.Node { return w.tabItem(cx, t()) })
+	// The tab list takes the height the controls and footer leave, so the
+	// footer stays at the bottom; its blank room is the window's drag
+	// handle, the tabs in it being controls of their own.
+	tabListStyle := core.Style{Direction: core.Column, Gap: 4, MinWidth: core.Pt(0), MinHeight: core.Pt(0), FlexGrow: 1,
+		Overflow: core.Hidden, AlignItems: core.AlignStretch, Width: core.Pct(100)}
+	search := ui.IconButton{Icon: lucide.Search, Label: i18n.T(cx, i18n.Search), TestID: "search-toggle", Size: shellButtonSize,
+		IconSize: shellIconSize, Tint: iconTint, Selected: w.searchOpen.Get, OnPress: w.toggleSearch}
+	footer := core.View{TestID: "tab-bar-footer", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4,
+		FlexShrink: core.Shrink(0)}, Children: []core.Node{search}}
+
+	return core.View{TestID: "tab-bar", StyleFunc: func() core.Style {
+		bw := w.barWidth(cx)
+		s := core.Style{Direction: core.Column, Gap: 6, Background: sidebarBackground(cx),
+			Padding:    core.Edges{Left: tabBarPadding, Right: tabBarPadding, Bottom: tabBarPadding},
+			AlignItems: core.AlignStretch, Height: core.Pct(100), Overflow: core.Hidden}
+		if w.sliding.Get() {
+			// Riding over the terminal at full size: only its position
+			// moves, so nothing relayouts frame by frame.
+			left := -float32(bw) * (1 - float32(w.reveal.Get()))
+			s.Position = core.Absolute
+			s.Left, s.Top = core.Pt(core.Points(left)), core.Pt(0)
+			s.Width, s.ZIndex = core.Pt(bw), 5
+			return s
+		}
+		s.Position = core.Relative
+		s.Width = core.Pt(core.Points(float32(bw) * float32(w.reveal.Get())))
+		// The bar's own padding is part of its width now: folded to nothing,
+		// the padding goes with it.
+		pad := core.Points(float32(tabBarPadding) * float32(w.reveal.Get()))
+		s.Padding = core.Edges{Left: pad, Right: pad, Bottom: pad}
+		s.FlexShrink = core.Shrink(0)
+		return s
+	}, Children: []core.Node{
+		// The contents lag and fade inside the sliding panel: the panel
+		// rides at full width while its contents trail 20pt behind and
+		// finish fading in ahead of the motion, so the slide reads as
+		// content settling in rather than a rigid card.
+		core.View{TestID: "tab-bar-inner", StyleFunc: func() core.Style {
+			o, drift := sidebarInnerFade(float32(w.reveal.Get()))
+			return core.Style{Opacity: core.Alpha(o), Transform: core.Transform{TranslateX: drift},
+				Direction: core.Column, Gap: 6, FlexGrow: 1, MinHeight: core.Pt(0)}
+		}, Children: []core.Node{
+			w.tabBarControls(cx),
+			core.View{TestID: "tab-list", Role: core.RoleTabList, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
+				Style: tabListStyle, Children: []core.Node{tabs}},
+			footer,
+		}},
+		w.barResizeHandle(),
+	}}
+}
+
+// tabBarControls is the active tab's title between the platform's window
+// controls and xTTY's own toggle and new-tab buttons. The left inset follows
+// the window controls' width, so a desktop that puts all three on the left
+// does not squeeze the title and buttons together.
+func (w *Workspace) tabBarControls(cx *core.Scope) core.Node {
+	// The toggle and new-tab buttons sit edge to edge: with 32pt buttons
+	// and 16pt glyphs any gap reads as a hole between the glyphs.
+	const buttonGap = 0
+	left := float32(desktop.TitleBar(cx).Left)
+	name := core.Text{Content: "xTTY", MaxLines: 1, TestID: "app-name",
+		Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FontSize: 13, LineHeight: 18,
+			FontWeight: core.FontWeightBold, TextAlign: core.TextAlignCenter},
+		StyleFunc: func() core.Style { return core.Style{Color: cx.Palette().Text} }}
+	plus := ui.IconButton{Icon: lucide.Plus, Label: i18n.T(cx, i18n.NewTab), TestID: "new-tab", Size: shellButtonSize, IconSize: shellIconSize,
+		Tint: func() core.Color { return cx.Palette().Text }, OnPress: func() { w.app.newTab(w) }}
+	return core.View{TestID: "tab-bar-controls", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter,
+		Height: core.Pt(TitleBarHeight), Gap: 0, FlexShrink: core.Shrink(0), Width: core.Pct(100)},
+		Children: []core.Node{
+			core.View{Style: core.Style{Width: core.Pt(core.Points(left)), FlexShrink: core.Shrink(0)}},
+			name,
+			core.View{Style: core.Style{Direction: core.Row, Gap: buttonGap, FlexShrink: core.Shrink(0)}, Children: []core.Node{
+				w.toggleButton(cx), plus}},
+		}}
+}
+
+// sidebarInnerFade is the sliding contents' fade and lag at slide
+// fraction frac (0 folded, 1 open): opacity runs ahead of the motion
+// (full by frac 0.8), drift trails up to 20pt behind.
+func sidebarInnerFade(frac float32) (float32, core.Points) {
+	o := frac * 1.25
+	if o > 1 {
+		o = 1
+	}
+	return o, core.Points(-20 * (1 - frac))
+}
+
+// barWidth is the sidebar's width: the chosen width, plus the title bar's
+// left inset when the desktop puts the window controls on the left, whose
+// room the controls row shares.
+func (w *Workspace) barWidth(cx *core.Scope) core.Points {
+	bw := w.app.barWidth.Get()
+	if left := float32(desktop.TitleBar(cx).Left); left > 0 {
+		return core.Points(left) + bw
+	}
+	return bw
+}
+
+// clampBarWidth keeps a chosen sidebar width between its smallest usable
+// and largest sane values.
+func clampBarWidth(v core.Points) core.Points {
+	return max(core.Points(tabBarMinWidth), min(core.Points(tabBarMaxWidth), v))
+}
+
+// setBarWidth chooses the sidebar width, clamped; save writes it into the
+// saved frame (a drag saves once, when it settles).
+func (w *Workspace) setBarWidth(width core.Points, save bool) {
+	w.app.barWidth.Set(clampBarWidth(width))
+	if save {
+		w.app.saveBarWidth()
+	}
+}
+
+// barResizeHandle is the sidebar's right-edge drag strip: dragging it
+// resizes the bar live (the root view tracks the pointer), and a double
+// click puts the default width back.
+func (w *Workspace) barResizeHandle() core.Node {
+	return core.View{TestID: "tab-bar-resize", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+		Style: core.Style{Position: core.Absolute, Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0), Width: core.Pt(8), ZIndex: 10, Cursor: core.CursorColResize},
+		OnMouseDown: func(ev core.MouseButtonEvent) {
+			if ev.Button != core.MouseButtonLeft {
+				return
+			}
+			if ev.Clicks >= 2 {
+				w.setBarWidth(core.Points(tabBarWidth), true)
+				return
+			}
+			if w.reveal.Get() != 1 {
+				return
+			}
+			w.barDragging = true
+			w.barDragX = ev.PagePosition.X
+			w.barDragStart = w.app.barWidth.Get()
+		}}
+}
+
+// tabItem is one tab in the global bar: its title over its directory, and a
+// close button shown on the selected tab or under the pointer. Pressing it
+// shows the tab.
+func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
+	colors := cx.Palette()
+	selected := func() bool { return w.active.Get() == t.key }
+	fill := func(alpha float32) core.Color { return tint(colors.Accent, alpha) }
+	// Fixed height: the close button comes and goes with hover, and a row
+	// that grew for it would push the tabs below down and back.
+	style := core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Height: core.Pt(36),
+		Padding: core.Symmetric(6, 8), CornerRadius: 8, Overflow: core.Hidden, Width: core.Pct(100)}
+	textStyle := func() core.Style {
+		s := core.Style{FontSize: 13, Color: mutedInk(cx)}
+		if selected() {
+			s.Color, s.FontWeight = colors.Text, core.FontWeightMedium
+		}
+		return s
+	}
+	close := ui.IconButton{Icon: lucide.X, Label: i18n.T(cx, i18n.CloseTab), TestID: "tab-close-" + t.key,
+		Size: 24, IconSize: 16.25, Tint: func() core.Color { return colors.Text },
+		Disabled: func() bool { return !(selected() || t.hover.Get()) },
+		OnPress:  func() { w.app.requestCloseTab(cx, w, t) }}
+	// When the title is trimmed to fit, hanging the pointer over the tab
+	// shows the whole of it, as a button's tip does. The Show gates the tip
+	// on the title actually overflowing its row: the row's laid-out width
+	// (reported by OnLayout) against the title's measured width, less the
+	// close button's room while it is showing.
+	titleFunc := func() string { return w.tabTitle(t) }
+	rowWidth := core.NewSignal(cx, core.Points(0))
+	truncated := func() bool {
+		avail := rowWidth.Get() - 16
+		if selected() || t.hover.Get() {
+			avail -= 28
+		}
+		if avail <= 0 {
+			return false
+		}
+		font := core.Font{Size: 13}
+		if selected() {
+			font.Weight = core.FontWeightMedium
+		}
+		return core.Points(cx.MeasureText(titleFunc(), font).Width) > avail
+	}
+	uiColors := ui.ColorsOf(cx)
+	tip := core.Show{When: truncated, Then: func(*core.Scope) core.Node {
+		return core.View{Style: core.Style{CornerRadius: ui.RadiusSmall, Padding: core.Symmetric(4, 8), MaxWidth: core.Pt(280)},
+			StyleFunc: func() core.Style {
+				return core.Style{Background: uiColors.Text(), Shadows: ui.FinOf(cx).Raised().Shadows}
+			},
+			Children: []core.Node{core.Text{ContentFunc: titleFunc, Style: ui.TypeCaption,
+				StyleFunc: ui.Colored(uiColors.Background)}}}
+	}}
+	return core.View{TestID: "tab-" + t.key, Role: core.RoleTab, Label: t.key, Selected: selected, Tooltip: tip,
+		OnLayout:     func(b core.Bounds) { rowWidth.Set(b.Size.Width) },
+		OnPress:      func(core.PressEvent) { w.selectTab(t) },
+		OnMouseEnter: func(core.MouseEvent) { t.hover.Set(true) },
+		OnMouseLeave: func(core.MouseEvent) { t.hover.Set(false) },
+		Style:        style,
+		StyleFunc: func() core.Style {
+			s := core.Style{Hover: &core.Style{Background: fill(0.12)}}
+			if selected() {
+				s.Background, s.Hover = fill(0.22), &core.Style{Background: fill(0.26)}
+			}
+			return s
+		},
+		Children: []core.Node{
+			// ContentFunc, not a captured string: the title and directory
+			// signals change as the program runs, long after the tab is built.
+			core.Text{ContentFunc: titleFunc, MaxLines: 1,
+				Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1)}, StyleFunc: textStyle},
+			// Always mounted and faded instead: the row's fixed height
+			// already reserves its room, so nothing jumps when it shows.
+			core.View{StyleFunc: func() core.Style {
+				o := float32(0)
+				if selected() || t.hover.Get() {
+					o = 1
+				}
+				return core.Style{Opacity: core.Alpha(o), Transition: fadeTransition(cx, paneFade)}
+			}, Children: []core.Node{close}},
+		}}
+}
+
+// searchInputWidth fits the field to its text, or the placeholder when it is
+// empty, so the bar grows with the query instead of holding a fixed blank.
+func (w *Workspace) searchInputWidth(cx *core.Scope) core.Points {
+	text := w.searchText.Get()
+	if text == "" {
+		text = i18n.T(cx, i18n.SearchPlaceholder)
+	}
+	return core.Points(cx.MeasureText(text, core.Font{Size: 13}).Width) + 28
+}
+
+// searchBar is the find field over the terminal: Enter finds the text (the
+// next match after that), Shift+Enter the one before, Escape closes it.
+func (w *Workspace) searchBar(cx *core.Scope) core.Node {
+	colors := cx.Palette()
+	// Escape closes the bar before the field or the window takes it; the
+	// binding goes away with the bar.
+	if w.searchKeyStop == nil {
+		w.searchKeyStop = cx.OnKeySequence([]string{"escape"}, w.closeSearch)
+	}
+	muted := func() core.Color { return mutedInk(cx) }
+	iconTint := func() core.Color { return colors.Text }
+	// The count is computed when the text renders, not when the bar is
+	// built: the bar does not rebuild on search updates, so a captured
+	// string would stay empty forever and reserve its width for nothing.
+	countText := func() string {
+		status := w.searchStatus()
+		if status.Text == "" {
+			return ""
+		}
+		count := fmt.Sprintf("%d/%d", status.Selected, status.Total)
+		if status.Searching {
+			count += "…"
+		}
+		return count
+	}
+	input := ui.Input{Value: func() string { return w.searchText.Get() }, OnChange: w.searchText.Set,
+		OnSubmit:    func(string) { w.submitSearch(core.KeyHeld(cx, "shift")) },
+		AutoFocus:   true,
+		Placeholder: i18n.T(cx, i18n.SearchPlaceholder),
+		Role:        core.RoleSearchField,
+		TestID:      "search-input",
+		// CornerRadius is the find bar's 10 minus its 6pt padding, so the
+		// input's curve shares the bar rim's centre.
+		// The minimum width is twenty characters of the field's font, the
+		// search entry convention Ghostty uses (width-chars: 20); it grows
+		// with the text past that, to the container's edge.
+		Style: core.Style{Height: core.Pt(30), MinWidth: core.Pt(core.Points(cx.MeasureText("00000000000000000000", core.Font{Size: 13}).Width) + 28),
+			FlexShrink: core.Shrink(1), CornerRadius: 4},
+		StyleFunc: func() core.Style {
+			return core.Style{Width: core.Pt(w.searchInputWidth(cx))}
+		}}
+	button := func(id string, icon func() *core.SVG, label i18n.Msg, fn func()) core.Node {
+		return ui.IconButton{Icon: icon, Label: i18n.T(cx, label), TestID: id, Size: 24, IconSize: shellIconSize, Tint: iconTint, OnPress: fn}
+	}
+	children := []core.Node{input,
+		// The match count takes room only once there is a count to show, at its
+		// natural width: with borderless buttons around it, spacing is judged
+		// by the glyphs, and a minimum-width box would float the digits away
+		// from the field and crowd them against the buttons.
+		core.Show{When: func() bool { return countText() != "" },
+			Then: func(*core.Scope) core.Node {
+				return core.Text{ContentFunc: countText, TestID: "search-count",
+					Style: core.Style{FontSize: 12}, StyleFunc: ui.Colored(muted)}
+			}},
+	}
+	// The three icon buttons sit edge to edge in their own group, like the
+	// tab bar's: at 24pt across, a gap between them reads as a hole
+	// between the glyphs. The bar's own gap still separates the group
+	// from the field and the count.
+	group := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter}, Children: []core.Node{
+		button("search-prev", lucide.ChevronUp, i18n.PreviousMatch, func() { w.submitSearch(true) }),
+		button("search-next", lucide.ChevronDown, i18n.NextMatch, func() { w.submitSearch(false) }),
+		button("search-close", lucide.X, i18n.CloseSearch, w.closeSearch)}}
+	children = append(children, group)
+	return core.View{Style: core.Style{Position: core.Absolute, Left: core.Pt(12), Right: core.Pt(12), Bottom: core.Pt(12), ZIndex: 10},
+		Children: []core.Node{core.View{TestID: "search-bar", OnPress: func(core.PressEvent) {},
+			StyleFunc: func() core.Style {
+				return ui.FinOf(cx).Glass().Over(core.Style{Width: core.FitContent, MaxWidth: core.Pct(100), Overflow: core.Hidden,
+					Opacity: core.Alpha(w.searchReveal.Get()), Transform: core.Transform{TranslateY: core.Points(6 * (1 - w.searchReveal.Get()))},
+					Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Padding: core.All(6), CornerRadius: 10,
+					BorderWidth: 0, Background: ui.Alpha(chromeSurface(cx, 0.06), 0.92),
+					Shadows: []core.BoxShadow{{Color: core.RGBA(0, 0.3), Offset: core.Point{Y: 4}, Blur: 16}}})
+			},
+			Children: children}}}
+}
+
+// searchTerm is the active tab's focused terminal, or nil.
+func (w *Workspace) searchTerm() *terminal.Terminal {
+	t := w.activeTab()
+	if t == nil {
+		return nil
+	}
+	if ts, ok := w.app.Terminal(t.activePanel.Get()); ok {
+		return ts.Term()
+	}
+	return nil
+}
+
+// searchStatus is the active terminal's search status.
+func (w *Workspace) searchStatus() terminal.SearchStatus {
+	t := w.activeTab()
+	if t == nil {
+		return terminal.SearchStatus{}
+	}
+	if ts, ok := w.app.Terminal(t.activePanel.Get()); ok {
+		return ts.SearchStatus()
+	}
+	return terminal.SearchStatus{}
+}
+
+// toggleSearch opens or closes the search bar.
+func (w *Workspace) toggleSearch() {
+	if w.searchOpen.Get() {
+		w.closeSearch()
+		return
+	}
+	w.searchOpen.Set(true)
+}
+
+// submitSearch searches the active terminal for the field's text, or moves to
+// the previous or next match when it already searched it.
+func (w *Workspace) submitSearch(previous bool) {
+	term := w.searchTerm()
+	if term == nil {
+		return
+	}
+	q := w.searchText.Get()
+	if q == "" {
+		term.EndSearch()
+		w.lastQuery = ""
+		return
+	}
+	if q != w.lastQuery {
+		term.Search(q)
+		w.lastQuery = q
+	} else if previous {
+		term.SearchPrevious()
+	} else {
+		term.SearchNext()
+	}
+}
+
+// closeSearch ends the search, closes its bar and gives the keyboard back to
+// the terminal.
+func (w *Workspace) closeSearch() {
+	if !w.searchOpen.Get() {
+		return
+	}
+	w.searchOpen.Set(false)
+	w.lastQuery = ""
+	if w.searchKeyStop != nil {
+		w.searchKeyStop()
+		w.searchKeyStop = nil
+	}
+	if term := w.searchTerm(); term != nil {
+		term.EndSearch()
+	}
+	if t := w.activeTab(); t != nil {
+		w.focusPanel(t, t.activePanel.Get())
+	}
+}
+
+// selectTab shows tab t, moving the keyboard to its focused terminal.
+func (w *Workspace) selectTab(t *Tab) {
+	w.lastQuery = ""
+	w.active.Set(t.key)
+	w.focusPanel(t, t.activePanel.Get())
+}
+
+// focusPanel moves the keyboard to panel key's terminal once the frame that
+// shows it is built.
+func (w *Workspace) focusPanel(t *Tab, key string) {
+	w.scope.Post(func() {
+		if r := t.refs[key]; r != nil {
+			r.Focus()
+		}
+	})
+}
+
+// cycleTab shows the tab delta places after the active one, wrapping.
+// gotoTab shows the nth tab (1-based), or the last when there are fewer.
+func (w *Workspace) gotoTab(n int) {
+	tabs := w.tabs.Get()
+	if len(tabs) == 0 {
+		return
+	}
+	w.selectTab(tabs[min(n-1, len(tabs)-1)])
+}
+
+// gotoLastTab shows the last tab.
+func (w *Workspace) gotoLastTab() {
+	tabs := w.tabs.Get()
+	if len(tabs) == 0 {
+		return
+	}
+	w.selectTab(tabs[len(tabs)-1])
+}
+
+func (w *Workspace) cycleTab(delta int) {
+	tabs := w.tabs.Get()
+	if len(tabs) == 0 {
+		return
+	}
+	i := 0
+	for j, t := range tabs {
+		if t.key == w.active.Get() {
+			i = j
+			break
+		}
+	}
+	n := (i + delta) % len(tabs)
+	if n < 0 {
+		n += len(tabs)
+	}
+	w.selectTab(tabs[n])
+}
+
+// tabTitle names a tab: its focused terminal's program title, else the
+// directory's name, else the shell's name, else the tab's key.
+func (w *Workspace) tabTitle(t *Tab) string {
+	key := t.activePanel.Get()
+	if ts, ok := w.app.Terminal(key); ok {
+		return tabLabel(ts.Title(), ts.Dir(), xtterm.ShellName(w.app.cfgValue.Terminal.Shell), t.key)
+	}
+	return t.key
+}
+
+// windowTitle is the active tab's title, for the title bar.
+func (w *Workspace) windowTitle() string {
+	if t := w.activeTab(); t != nil {
+		return w.tabTitle(t)
+	}
+	return ""
+}
+
+// tabLabel names a tab: the program's title, else the directory's name (the
+// home directory is ~), else the shell's name, else the panel's key.
+func tabLabel(title, dir, shell, key string) string {
+	if title != "" {
+		return title
+	}
+	if d := dirName(dir); d != "" {
+		return d
+	}
+	if shell != "" {
+		return shell
+	}
+	return key
+}
+
+// dirName is a directory's last part for a tab's name: ~ for the home
+// directory, "" for none.
+func dirName(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	d := strings.TrimSuffix(dir, "/")
+	if d == "" {
+		return "/"
+	}
+	if home, err := os.UserHomeDir(); err == nil && d == strings.TrimSuffix(home, "/") {
+		return "~"
+	}
+	if i := strings.LastIndex(d, "/"); i >= 0 {
+		d = d[i+1:]
+	}
+	return d
+}

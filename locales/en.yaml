@@ -1,0 +1,3 @@
+appName:
+  message: xTTY
+  description: The app's name, which its packages list it under in each language.
