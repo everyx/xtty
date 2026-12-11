@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      # NSGo's Linux backend talks to GTK directly, and the terminal tests
+      # open a headless window.
+      - name: Install GTK and headless display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libpango1.0-dev libcairo2-dev \
+            librsvg2-bin xvfb libfuse2
+      - name: Check
+        run: xvfb-run -a ./scripts/check.sh
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/releases/*.deb
+            dist/releases/*.pkg.tar.gz
+            dist/releases/*.AppImage
+          if-no-files-found: error

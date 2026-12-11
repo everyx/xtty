@@ -1,0 +1,160 @@
+package app
+
+import (
+	"fmt"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/ui"
+
+	"xtty/internal/config"
+	"xtty/internal/i18n"
+)
+
+// Root renders the main window. It is a Main: the platform builds it again as
+// what it reads changes, and the fields it keeps the workspace and signals in
+// stay across those builds.
+func (a *App) Root(cx *core.Scope) core.Node {
+	if a.ws == nil {
+		a.init(cx)
+	}
+	return a.windowView(cx, a.ws)
+}
+
+// init makes the main window's workspace and the signals the app reads, once.
+func (a *App) init(cx *core.Scope) {
+	a.scope = cx
+	a.cfg = core.NewSignalFunc(cx, a.cfgValue, sameConfig)
+	bw := core.Points(tabBarWidth)
+	if a.frame != nil {
+		if v := a.frame.GetUntracked().BarWidth; v > 0 {
+			bw = clampBarWidth(core.Points(v))
+		}
+	}
+	a.barWidth = core.NewSignal(cx, bw)
+	cx.Effect(func() { a.applyPresentation(cx) })
+	a.ws = a.NewWorkspace(cx, a.cfg.Get())
+}
+
+// windowView is one window: its workspace and the shortcuts of its chrome.
+func (a *App) windowView(cx *core.Scope, ws *Workspace) core.Node {
+	// Reading the language here rebuilds the whole window when the locale
+	// changes, so every message follows it.
+	_ = i18n.Language(cx)
+	a.hookClose(cx, ws)
+	a.hookKeys(cx, ws)
+	if a.maximizedOnStart {
+		a.maximizedOnStart = false
+		cx.Post(func() { desktop.SetMaximized(cx, true) })
+	}
+	colors := ui.ColorsOf(cx)
+	// Dynamic re-reads these signals, so the window follows the config
+	// reloading.
+	content := core.Dynamic(func(cx *core.Scope) core.Node {
+		return ws.Node(cx, a.cfg.Get())
+	})
+	return core.View{
+		StyleFunc: func() core.Style {
+			bg := colors.Background()
+			if desktop.ShowsMaterial(cx) {
+				bg = core.Transparent
+			}
+			return core.Style{Width: core.Pct(100), Height: core.Pct(100), Background: bg, Color: colors.Text()}
+		},
+		Children: []core.Node{content},
+	}
+}
+
+// hookClose asks before a window close ends running programs: the system's
+// close (a quit request for the main window, OnClosing for the others).
+func (a *App) hookClose(cx *core.Scope, ws *Workspace) {
+	win := cx.CurrentWindow()
+	if win == nil {
+		return
+	}
+	cx.Effect(func() {
+		win.OnClosing(cx, func(c *core.WindowClosing) {
+			if ws == a.ws {
+				a.saveFrame(cx)
+			}
+			if !a.mayClose(ws) {
+				return
+			}
+			c.Cancel()
+			a.confirmClose(cx, func(ok bool) {
+				if ok {
+					win.Close()
+				}
+			})
+		})
+		if ws != a.ws {
+			return
+		}
+		cx.OnQuitRequest(func(q *core.QuitRequest) {
+			a.saveFrame(cx)
+			if q.Forced() || !a.mayClose(ws) {
+				return
+			}
+			finish := q.Defer()
+			a.confirmClose(cx, finish)
+		})
+	})
+}
+
+// mayClose reports whether closing must ask first: confirm_close is on and a
+// program still runs.
+func (a *App) mayClose(ws *Workspace) bool {
+	return a.cfgValue.Terminal.ConfirmClose && ws.running()
+}
+
+// hookKeys binds the window's shortcuts: Control+Shift+T a tab, +W one
+// closed, +E and +D splits, +F the search bar, +N a window, Control+Tab the
+// next tab (with Shift the previous), and Alt with an arrow the panes.
+//
+// They are key bindings, not a root OnKeyDown handler: a terminal with the
+// focus hears keys itself, and only a binding with KeyAlways reaches past it.
+// The terminal's PassKeys lists the same strokes, so its own bindings leave
+// them to these.
+func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
+	cx.Effect(func() {
+		bind := func(key string, fn func()) {
+			cx.OnKeyWith(key, core.KeyOptions{When: core.KeyAlways}, fn)
+		}
+		bind("ctrl+shift+t", func() { a.newTab(ws) })
+		bind("ctrl+shift+w", func() { a.requestCloseTab(cx, ws, ws.activeTab()) })
+		bind("ctrl+shift+e", func() { a.split(cx, ws, true) })
+		bind("ctrl+shift+d", func() { a.split(cx, ws, false) })
+		bind("ctrl+shift+n", func() { a.newWindow(cx) })
+		bind("ctrl+shift+f", ws.toggleSearch)
+		bind("ctrl+tab", func() { ws.cycleTab(1) })
+		bind("ctrl+shift+tab", func() { ws.cycleTab(-1) })
+		bind("ctrl+pageup", func() { ws.cycleTab(-1) })
+		bind("ctrl+pagedown", func() { ws.cycleTab(1) })
+		for n := 1; n <= 8; n++ {
+			bind(fmt.Sprintf("alt+%d", n), func() { ws.gotoTab(n) })
+		}
+		bind("alt+9", func() { ws.gotoLastTab() })
+		bind("alt+right", func() { a.focusDirection(ws, 1, 0) })
+		bind("alt+down", func() { a.focusDirection(ws, 0, 1) })
+		bind("alt+left", func() { a.focusDirection(ws, -1, 0) })
+		bind("alt+up", func() { a.focusDirection(ws, 0, -1) })
+	})
+}
+
+// newWindow opens another window, its own workspace of terminals.
+func (a *App) newWindow(cx *core.Scope) {
+	cfg := a.cfg.Get()
+	cx.OpenWindow(core.WindowOptions{Title: "xTTY", Width: 1100, Height: 720, Material: core.WindowMaterialMica}, func(wx *core.Scope) core.Node {
+		ws := a.NewWorkspace(wx, cfg)
+		return a.windowView(wx, ws)
+	})
+}
+
+// Reload applies settings read from the file; a file that does not parse
+// keeps the settings in force.
+func (a *App) Reload(c config.Config, err error) {
+	if err != nil {
+		return
+	}
+	a.SetConfig(c)
+}
