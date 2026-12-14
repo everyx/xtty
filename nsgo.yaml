@@ -1,6 +1,6 @@
 name: xtty
 id: io.github.everyx.xtty
-version: 0.1.0 # x-release-please-version
+version: 1.0.0 # x-release-please-version
 copyright: © 2026 everyx
 linux:
   summary: A terminal emulator for Linux, built with NSGo over Ghostty's terminal core
