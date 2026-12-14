@@ -64,9 +64,12 @@ type Workspace struct {
 	searchKeyStop func()
 	// hudText is the size pill's text ("128×40") while it shows after a
 	// resize; hudGen guards its hide timer.
-	hudText  *core.Signal[string]
-	hudGen   int
-	hudStops []func() bool
+	hudText *core.Signal[string]
+	// hudDivider is the divider drag currently owning the pill (nil
+	// when the pill shows a size flash instead).
+	hudDivider *dock.DividerDrag
+	hudGen     int
+	hudStops   []func() bool
 	// hudAlpha fades the pill in and out; hudAnimStop cancels a fade in
 	// flight when a resize asks for the opposite one.
 	hudAlpha    *core.Signal[float32]
@@ -104,7 +107,6 @@ type Workspace struct {
 	dragListLeft core.Points
 	dragLastY    core.Points
 	dragFrom     int
-	dragGen      int
 	dragBounds   map[string]core.Bounds
 	dragOthers   []*Tab
 	// suppressPress swallows the next pointer press (set when a drag
@@ -417,27 +419,28 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 }
 
 // sizeHUD is the transient grid-size pill at the terminal area's bottom
-// centre, shown while a resize settles.
+// centre of the window, shown while a resize settles or a divider is
+// dragged, like Ghostty's resize overlay.
 func (w *Workspace) sizeHUD(cx *core.Scope) core.Node {
 	colors := cx.Palette()
 	return core.View{StyleFunc: func() core.Style {
-		return core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(12), Opacity: core.Alpha(w.hudAlpha.Get()),
-			Direction: core.Row, JustifyContent: core.JustifyCenter, PointerEvents: core.PointerEventsNone, ZIndex: 10}
+		return core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0), Opacity: core.Alpha(w.hudAlpha.Get()),
+			Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, PointerEvents: core.PointerEventsNone, ZIndex: 10}
 	},
 		Children: []core.Node{core.View{
 			StyleFunc: func() core.Style {
-				return ui.FinOf(cx).Glass().Over(core.Style{Height: core.Pt(26), Padding: core.Symmetric(0, 9),
-					CornerRadius: 13, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+				return ui.FinOf(cx).Glass().Over(core.Style{Height: core.Pt(30), Padding: core.Symmetric(0, 12),
+					CornerRadius: 15, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
 					BorderWidth: 0, Background: ui.Alpha(chromeSurface(cx, 0.06), 0.92)})
 			},
 			Children: []core.Node{core.Text{ContentFunc: w.hudText.Get, TestID: "size-hud",
-				Style:     core.Style{FontSize: 10.5, FontWeight: core.FontWeightSemibold, FontFamily: ui.Mono, FontVariant: core.FontTabularNums},
+				Style:     core.Style{FontSize: 13, FontWeight: core.FontWeightSemibold, FontFamily: ui.Mono, FontVariant: core.FontTabularNums},
 				StyleFunc: func() core.Style { return core.Style{Color: colors.Text} }}},
 		}}}
 }
 
-// showSizeHUD flashes the active terminal's grid size in the bottom pill,
-// hiding it again after a short pause without another resize.
+// showSizeHUD flashes the active terminal's grid size in the centre
+// pill, hiding it again after a short pause without another resize.
 func (w *Workspace) showSizeHUD() {
 	t := w.activeTab()
 	if t == nil {
@@ -451,25 +454,109 @@ func (w *Workspace) showSizeHUD() {
 	if cols <= 0 || rows <= 0 {
 		return
 	}
+	w.flashHUD(fmt.Sprintf("%d×%d", cols, rows), hudDwell)
+}
+
+// flashHUD shows text in the centre pill for dwell, then fades it out.
+// A newer flash (or a divider drag) supersedes it via hudGen.
+func (w *Workspace) flashHUD(text string, dwell time.Duration) {
+	w.hudDivider = nil // a size flash owns the pill now, not a divider drag
 	w.hudGen++
 	gen := w.hudGen
-	w.hudText.Set(fmt.Sprintf("%d×%d", cols, rows))
+	w.hudText.Set(text)
 	for _, stop := range w.hudStops {
 		stop()
 	}
 	w.hudStops = w.hudStops[:0]
 	w.setHUDAlpha(1, hudFadeIn, core.EaseOut)
 	w.hudStops = append(w.hudStops,
-		w.scope.AfterFunc(hudDwell, func() {
+		w.scope.AfterFunc(dwell, func() {
 			if w.hudGen == gen {
 				w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
 			}
 		}),
-		w.scope.AfterFunc(hudDwell+hudFadeOut+20*time.Millisecond, func() {
+		w.scope.AfterFunc(dwell+hudFadeOut+20*time.Millisecond, func() {
 			if w.hudGen == gen {
 				w.hudText.Set("")
 			}
 		}))
+}
+
+// onDividerDrag shows the two neighbouring panes' live shares while a
+// split divider is dragged ("42% · 58%"), then fades the pill out
+// shortly after the drag ends. Dock-edge drags (ID 0) have no pair to
+// report and are ignored.
+func (w *Workspace) onDividerDrag(d dock.DividerDrag) {
+	if d.Phase == core.GestureEnded || d.Phase == core.GestureCancelled {
+		// Only the drag that showed the shares may linger them out:
+		// a dock-edge or foreign Ended must not steal the pill from
+		// an unrelated size flash.
+		if w.hudDivider == nil || w.hudDivider.ID != d.ID || w.hudDivider.Index != d.Index || w.hudDivider.Region != d.Region {
+			return
+		}
+		w.hudDivider = nil
+		// Ended reports the final sizes, Cancelled the rolled-back
+		// ones: refresh the text from this event's own sizes so the
+		// linger never shows a stale intermediate share.
+		if text, ok := dividerShareText(d); ok {
+			w.hudText.Set(text)
+		} else if d.Phase == core.GestureCancelled {
+			w.hudText.Set("")
+			w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
+			return
+		}
+		w.hudGen++
+		gen := w.hudGen
+		for _, stop := range w.hudStops {
+			stop()
+		}
+		w.hudStops = append(w.hudStops[:0],
+			w.scope.AfterFunc(hudLinger, func() {
+				if w.hudGen == gen {
+					w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
+				}
+			}),
+			w.scope.AfterFunc(hudLinger+hudFadeOut+20*time.Millisecond, func() {
+				if w.hudGen == gen {
+					w.hudText.Set("")
+				}
+			}))
+		return
+	}
+	text, ok := dividerShareText(d)
+	if !ok {
+		return
+	}
+	dd := d
+	w.hudDivider = &dd
+	w.hudGen++
+	for _, stop := range w.hudStops {
+		stop()
+	}
+	w.hudStops = w.hudStops[:0]
+	w.hudText.Set(text)
+	if w.hudAlpha.Get() < 1 {
+		w.setHUDAlpha(1, hudFadeIn, core.EaseOut)
+	}
+}
+
+// dividerShareText renders the two neighbouring panes' shares of the
+// split's total ("42% · 58%") from a drag report, or false when the
+// report carries no valid neighbouring pair.
+func dividerShareText(d dock.DividerDrag) (string, bool) {
+	if d.Index < 0 || d.Index+1 >= len(d.Sizes) {
+		return "", false
+	}
+	var total core.Points
+	for _, s := range d.Sizes {
+		total += s
+	}
+	if total <= 0 {
+		return "", false
+	}
+	ap := int(100*float64(d.Sizes[d.Index])/float64(total) + 0.5)
+	bp := int(100*float64(d.Sizes[d.Index+1])/float64(total) + 0.5)
+	return fmt.Sprintf("%d%% · %d%%", ap, bp), true
 }
 
 // setHUDAlpha fades the size pill to to over d, cancelling a fade in flight.
@@ -550,6 +637,7 @@ func (t *Tab) node(cx *core.Scope, w *Workspace, c config.Config) core.Node {
 			Ref:            t.area,
 			Layout:         t.layout.Get,
 			OnLayoutChange: t.layout.Set,
+			OnDividerDrag:  func(d dock.DividerDrag) { w.onDividerDrag(d) },
 			Panels:         t.panels,
 			Style:          core.Style{FlexGrow: 1},
 			ContentStyle:   core.Style{FlexGrow: 1},
@@ -811,9 +899,11 @@ const (
 	searchHide   = 140 * time.Millisecond
 	hudFadeIn    = 120 * time.Millisecond
 	hudFadeOut   = 150 * time.Millisecond
-	hudDwell     = 900 * time.Millisecond
-	paneFade     = 120 * time.Millisecond
-	panelFade    = 180 * time.Millisecond
+	// hudLinger is how long the divider shares stay up after release.
+	hudLinger = 250 * time.Millisecond
+	hudDwell  = 900 * time.Millisecond
+	paneFade  = 120 * time.Millisecond
+	panelFade = 180 * time.Millisecond
 )
 
 // fadeTransition is the platform-run opacity fade for a style flip (focus
@@ -1134,7 +1224,6 @@ func (w *Workspace) armTabDrag(t *Tab, ev core.MouseButtonEvent) {
 			w.dragFrom = i
 		}
 	}
-	w.dragGen++
 }
 
 // tabDragMove advances the drag to page Y. Past the threshold it
@@ -1210,7 +1299,6 @@ func (w *Workspace) endTabDrag(commit bool) {
 	w.dragArmed = false
 	wasActive := w.dragActive
 	w.dragActive = false
-	w.dragGen++
 
 	tab := w.dragTab
 	w.dragTab = nil
