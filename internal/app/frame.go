@@ -32,14 +32,16 @@ func (a *App) RestoreFrame(cx *core.Scope) {
 // saveFrame writes the main window's current size. It is called as the
 // window closes, before the app may still cancel the close, so the size is
 // the one the user last saw.
-// saveBarWidth writes the sidebar's chosen width into the saved frame,
-// keeping the window size beside it.
-func (a *App) saveBarWidth() {
-	if a.frame == nil || a.barWidth == nil {
+// saveBarWidth writes ws's sidebar width into the saved frame,
+// keeping the window size beside it. It runs at disposal (see
+// NewWorkspace's Cleanup), so whichever window closes last leaves
+// the width the next launch starts from.
+func (a *App) saveBarWidth(ws *Workspace) {
+	if a.frame == nil || ws == nil || ws.barWidthSig == nil {
 		return
 	}
 	saved := a.frame.GetUntracked()
-	saved.BarWidth = float64(a.barWidth.Get())
+	saved.BarWidth = float64(ws.barWidthSig.Get())
 	_ = a.frame.Set(saved)
 }
 
