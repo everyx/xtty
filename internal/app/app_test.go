@@ -1442,7 +1442,7 @@ func TestClampBarWidth(t *testing.T) {
 // width.
 func TestSidebarWidthDragAndReset(t *testing.T) {
 	app, a := start(t, config.Default())
-	if got := a.barWidth.Get(); got != tabBarWidth {
+	if got := a.ws.barWidthSig.Get(); got != tabBarWidth {
 		t.Fatalf("initial width = %v, want %v", got, core.Points(tabBarWidth))
 	}
 	before := app.Find("id:tab-bar").WindowFrame().Size.Width
@@ -1452,7 +1452,7 @@ func TestSidebarWidthDragAndReset(t *testing.T) {
 	app.HoverAt("id:terminal-area", core.Point{X: 84, Y: 100})
 	app.MouseUpAt("id:terminal-area", core.Point{X: 84, Y: 100}, core.MouseButtonLeft)
 	app.Settle()
-	if got := a.barWidth.Get(); got != tabBarWidth+88 {
+	if got := a.ws.barWidthSig.Get(); got != tabBarWidth+88 {
 		t.Fatalf("after drag width = %v, want %v", got, float32(tabBarWidth)+88)
 	}
 	if got := app.Find("id:tab-bar").WindowFrame().Size.Width; got-before != 88 {
@@ -1464,7 +1464,7 @@ func TestSidebarWidthDragAndReset(t *testing.T) {
 		app.MouseUpAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
 	}
 	app.Settle()
-	if got := a.barWidth.Get(); got != tabBarWidth {
+	if got := a.ws.barWidthSig.Get(); got != tabBarWidth {
 		t.Fatalf("after double click width = %v, want %v", got, core.Points(tabBarWidth))
 	}
 }
@@ -1623,5 +1623,24 @@ func TestTabDragCloseZoneNoArm(t *testing.T) {
 	app.Settle()
 	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
 		t.Fatalf("order after close-zone press = %v, want unchanged", got)
+	}
+}
+
+// TestSaveBarWidthLastWriterWins checks the persisted sidebar width is
+// whichever workspace saved last (in production: whichever window was
+// disposed last), not permanently the main window's.
+func TestSaveBarWidthLastWriterWins(t *testing.T) {
+	_, a := start(t, config.Default())
+	a.RestoreFrame(a.scope)
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	a.ws.barWidthSig.Set(210)
+	ws2.barWidthSig.Set(260)
+	a.saveBarWidth(a.ws)
+	if got := a.frame.GetUntracked().BarWidth; got != 210 {
+		t.Fatalf("after main save = %v, want 210", got)
+	}
+	a.saveBarWidth(ws2)
+	if got := a.frame.GetUntracked().BarWidth; got != 260 {
+		t.Fatalf("after second save = %v, want 260 (last writer wins)", got)
 	}
 }

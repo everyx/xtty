@@ -25,9 +25,10 @@ type App struct {
 	// frame is the main window's saved size, read before the window opens
 	// and written when it closes; nil in tests.
 	frame *core.Persisted[frameState]
-	// barWidth is the sidebar's chosen width, restored from the saved
-	// frame and written back whenever a drag or a reset settles it.
-	barWidth *core.Signal[core.Points]
+	// barWidthInit is the sidebar width new windows start from, restored
+	// from the saved frame in init. Each workspace then holds its own
+	// signal: widths are per-window, never shared across windows.
+	barWidthInit core.Points
 	// maximizedOnStart restores a maximized main window once it exists.
 	maximizedOnStart bool
 }

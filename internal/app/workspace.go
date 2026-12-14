@@ -74,6 +74,9 @@ type Workspace struct {
 	// OnLayout; directional focus and the divider overlays turn the
 	// layout tree into pane rects inside it.
 	areaFrame *core.Signal[core.Bounds]
+	// barWidthSig is this window's sidebar width, seeded from the app's
+	// restored init width; windows never share it.
+	barWidthSig *core.Signal[core.Points]
 	// barDragging is a sidebar width drag in flight: barDragX is where the
 	// pointer went down (page points), barDragStart the width then.
 	barDragging  bool
@@ -154,7 +157,10 @@ func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
 		hudText:       core.NewSignal(cx, ""), hudAlpha: core.NewSignal(cx, float32(0)),
 		menuOpen: core.NewSignal(cx, ""), areaFrame: core.NewSignal(cx, core.Bounds{}),
 		tabBounds: map[string]core.Bounds{},
-		dragKey:   core.NewSignal(cx, ""), dragDY: core.NewSignal(cx, core.Points(0)), dragSlot: core.NewSignal(cx, 0)}
+		dragKey:   core.NewSignal(cx, ""), dragDY: core.NewSignal(cx, core.Points(0)), dragSlot: core.NewSignal(cx, 0), barWidthSig: core.NewSignal(cx, a.barWidthInit)}
+	// The persisted sidebar width follows the last window to close:
+	// save at disposal (Cleanup never fires for a cancel-able close).
+	cx.Cleanup(func() { a.saveBarWidth(w) })
 	w.newTab(c, "")
 	// The window controls follow the folded title bar: hidden while the bar is
 	// hidden, shown with it on hover, and shown whenever the sidebar is open.
@@ -387,7 +393,7 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 		// may leave the thin handle mid-drag, but never the window.
 		OnMouseMove: func(ev core.MouseEvent) {
 			if w.barDragging {
-				w.setBarWidth(w.barDragStart+(ev.PagePosition.X-w.barDragX), false)
+				w.setBarWidth(w.barDragStart + (ev.PagePosition.X - w.barDragX))
 			}
 			w.tabDragMove(ev.PagePosition)
 		},
@@ -402,7 +408,6 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 		OnPressUp: func(core.PressEvent) {
 			if w.barDragging {
 				w.barDragging = false
-				w.app.saveBarWidth()
 			} else if w.dragArmed {
 				w.endTabDrag(true)
 			}
@@ -1031,7 +1036,7 @@ func sidebarInnerFade(frac float32) (float32, core.Points) {
 // left inset when the desktop puts the window controls on the left, whose
 // room the controls row shares.
 func (w *Workspace) barWidth(cx *core.Scope) core.Points {
-	bw := w.app.barWidth.Get()
+	bw := w.barWidthSig.Get()
 	if left := float32(desktop.TitleBar(cx).Left); left > 0 {
 		return core.Points(left) + bw
 	}
@@ -1044,13 +1049,11 @@ func clampBarWidth(v core.Points) core.Points {
 	return max(core.Points(tabBarMinWidth), min(core.Points(tabBarMaxWidth), v))
 }
 
-// setBarWidth chooses the sidebar width, clamped; save writes it into the
-// saved frame (a drag saves once, when it settles).
-func (w *Workspace) setBarWidth(width core.Points, save bool) {
-	w.app.barWidth.Set(clampBarWidth(width))
-	if save {
-		w.app.saveBarWidth()
-	}
+// setBarWidth chooses this window's sidebar width, clamped. It is
+// persisted when the window is disposed (see NewWorkspace's Cleanup),
+// so the last window to close wins, not the last drag to settle.
+func (w *Workspace) setBarWidth(width core.Points) {
+	w.barWidthSig.Set(clampBarWidth(width))
 }
 
 // barResizeHandle is the sidebar's right-edge drag strip: dragging it
@@ -1064,7 +1067,7 @@ func (w *Workspace) barResizeHandle() core.Node {
 				return
 			}
 			if ev.Clicks >= 2 {
-				w.setBarWidth(core.Points(tabBarWidth), true)
+				w.setBarWidth(core.Points(tabBarWidth))
 				return
 			}
 			if w.reveal.Get() != 1 {
@@ -1072,7 +1075,7 @@ func (w *Workspace) barResizeHandle() core.Node {
 			}
 			w.barDragging = true
 			w.barDragX = ev.PagePosition.X
-			w.barDragStart = w.app.barWidth.Get()
+			w.barDragStart = w.barWidthSig.Get()
 		}}
 }
 

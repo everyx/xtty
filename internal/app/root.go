@@ -25,13 +25,17 @@ func (a *App) Root(cx *core.Scope) core.Node {
 func (a *App) init(cx *core.Scope) {
 	a.scope = cx
 	a.cfg = core.NewSignalFunc(cx, a.cfgValue, sameConfig)
-	bw := core.Points(tabBarWidth)
+	a.barWidthInit = core.Points(tabBarWidth)
 	if a.frame != nil {
 		if v := a.frame.GetUntracked().BarWidth; v > 0 {
-			bw = clampBarWidth(core.Points(v))
+			a.barWidthInit = clampBarWidth(core.Points(v))
 		}
 	}
-	a.barWidth = core.NewSignal(cx, bw)
+	// A second launch (desktop icon, `xtty` again) hands off to this
+	// running instance as a reopen: open a fresh window, the way
+	// terminals do. Without a handler the platform only raises the
+	// main window, and the launch looks like it did nothing.
+	cx.OnReopen(func() { a.newWindow(cx) })
 	cx.Effect(func() { a.applyPresentation(cx) })
 	a.ws = a.NewWorkspace(cx, a.cfg.Get())
 }
@@ -74,9 +78,7 @@ func (a *App) hookClose(cx *core.Scope, ws *Workspace) {
 	}
 	cx.Effect(func() {
 		win.OnClosing(cx, func(c *core.WindowClosing) {
-			if ws == a.ws {
-				a.saveFrame(cx)
-			}
+			a.saveFrame(cx)
 			if !a.mayClose(ws) {
 				return
 			}
@@ -164,7 +166,7 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 // newWindow opens another window, its own workspace of terminals.
 func (a *App) newWindow(cx *core.Scope) {
 	cfg := a.cfg.Get()
-	cx.OpenWindow(core.WindowOptions{Title: "xTTY", Width: 1100, Height: 720, Material: core.WindowMaterialMica}, func(wx *core.Scope) core.Node {
+	cx.OpenWindow(core.WindowOptions{Title: "xTTY", Width: 1100, Height: 720, Material: core.WindowMaterialMica, TitleBar: core.TitleBarHidden, TitleBarHeight: core.Points(TitleBarHeight)}, func(wx *core.Scope) core.Node {
 		ws := a.NewWorkspace(wx, cfg)
 		return a.windowView(wx, ws)
 	})
