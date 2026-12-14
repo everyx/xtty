@@ -40,7 +40,12 @@ build() {
   # it from nsgo.yaml (name, ID, categories, locales) into its output
   # tree; package() installs that copy, so it can never drift.
   ./scripts/icon.sh
-  go tool nsgo build -target linux_x64 -output "${srcdir}/nsgo-out"
+  # -installers=false: only the generated .desktop is wanted. With
+  # installers on, nsgo also builds deb/Arch/AppImage (discarded) and
+  # fetches the AppImage runtime from the network at build time,
+  # which fails in makepkg's offline clean chroot. The .desktop is
+  # written before the installers step, so this loses nothing.
+  go tool nsgo build -target linux_x64 -installers=false -output "${srcdir}/nsgo-out"
   go build \
     -tags nsgo_ghosttyfile \
     -trimpath \
