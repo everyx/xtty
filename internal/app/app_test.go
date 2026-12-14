@@ -1515,3 +1515,113 @@ func TestSplitSpacingUnified(t *testing.T) {
 		}
 	}
 }
+
+// tabOrder returns the tab keys in bar order.
+func tabOrder(app *nsgotest.App) []string {
+	var out []string
+	for _, v := range tabItems(app) {
+		out = append(out, v.Props.Label)
+	}
+	return out
+}
+
+// threeTabs opens two more tabs so the bar holds term-1..term-3.
+func threeTabs(t *testing.T, app *nsgotest.App, a *App) {
+	t.Helper()
+	for range 2 {
+		a.ws.scope.Post(func() { a.newTab(a.ws) })
+		app.Settle()
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// TestTabDragReorders checks dragging a tab down past its neighbour
+// reorders the bar, and the drop does not also select the dragged tab.
+func TestTabDragReorders(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order before drag = %v", got)
+	}
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
+	app.MouseUpAt("id:tab-term-3", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-1", "term-3"}) {
+		t.Fatalf("order after drag = %v, want term-1 swapped with term-2", got)
+	}
+	if got := a.ws.active.Get(); got != "term-3" {
+		t.Fatalf("active = %q, want term-3 (the drop must not select the dragged tab)", got)
+	}
+	// The release's press is swallowed exactly once: the next genuine
+	// press on the same tab selects it.
+	app.Press("id:tab-term-1")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-3" {
+		t.Fatalf("active = %q after the swallowed press, want term-3", got)
+	}
+	app.Press("id:tab-term-1")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active = %q after the second press, want term-1", got)
+	}
+}
+
+// TestTabClickStillSelects checks a below-threshold press on a tab is a
+// click, not a drag: it selects without reordering.
+func TestTabClickStillSelects(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:tab-term-1")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active = %q, want term-1 after click", got)
+	}
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after click = %v, want unchanged", got)
+	}
+}
+
+// TestTabDragReleaseOutsideCancels checks releasing over the terminal
+// (outside the tab list) cancels the drag instead of dropping.
+// Escape cancellation takes the same endTabDrag(false) path through
+// the permanent KeyAlways binding in hookKeys; it is verified on a
+// real GTK backend, where the keymap — not the focused terminal —
+// sees the key first.
+func TestTabDragReleaseOutsideCancels(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
+	app.HoverAt("id:terminal-area", core.Point{X: 300, Y: 500})
+	app.MouseUpAt("id:terminal-area", core.Point{X: 300, Y: 500}, core.MouseButtonLeft)
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after outside release = %v, want unchanged", got)
+	}
+}
+
+// TestTabDragCloseZoneNoArm checks a press on the close button area
+// never arms a drag (it is the close button's own press).
+func TestTabDragCloseZoneNoArm(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 150, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
+	app.MouseUpAt("id:tab-term-3", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after close-zone press = %v, want unchanged", got)
+	}
+}
