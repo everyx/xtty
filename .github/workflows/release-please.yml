@@ -34,7 +34,6 @@ jobs:
             v*.*.*) ;;
             *) echo "unexpected tag shape: $RELEASE_TAG" >&2; exit 1 ;;
           esac
-          gh api "repos/${GITHUB_REPOSITORY}/dispatches" -f event_type=xtty-release \
-            --input - <<JSON
-          {"client_payload": {"tag": "$RELEASE_TAG"}}
+          gh api "repos/${GITHUB_REPOSITORY}/dispatches" --input - <<JSON
+          {"event_type": "xtty-release", "client_payload": {"tag": "$RELEASE_TAG"}}
           JSON
