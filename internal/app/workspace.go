@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -712,7 +713,26 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 			item("select-all", i18n.SelectAll, lucide.CheckCheck, func() bool { return ref == nil }, func() { ref.SelectAll() }),
 			item("clear", i18n.Clear, lucide.Eraser, func() bool { return ref == nil }, func() { ref.Perform(terminal.ClearScreen, 0) }),
 		}}
-	return core.View{TestID: "pane-" + key, StyleFunc: style, Children: []core.Node{menu}}
+	return core.View{TestID: "pane-" + key, StyleFunc: style,
+		// Files dropped from a file manager land here: insert their
+		// paths at the cursor as a paste (bracketed when the program
+		// asked for it), the way Ghostty and xterm do — shells and
+		// coding agents then see the paths as typed input.
+		OnFileDrop: func(uris []string) {
+			term := ts.Term()
+			if term == nil {
+				return
+			}
+			var paths []string
+			for _, u := range uris {
+				if p, ok := dropFilePath(u); ok {
+					paths = append(paths, shellQuotePath(p))
+				}
+			}
+			if len(paths) > 0 {
+				term.Paste(strings.Join(paths, " "))
+			}
+		}, Children: []core.Node{menu}}
 }
 
 // errorPanel is a terminal that failed to start: its error and a button to
@@ -1264,6 +1284,44 @@ func (w *Workspace) tabDragIndicator(cx *core.Scope) core.Node {
 			return core.Style{Position: core.Absolute, Top: core.Pt(top), Left: core.Pt(0), Right: core.Pt(0), Height: core.Pt(2), Background: cx.Palette().Accent, CornerRadius: 1, ZIndex: 5, PointerEvents: core.PointerEventsNone}
 		}}
 	}}
+}
+
+// dropFilePath extracts the local path from a dropped file: URL.
+// Folders count (dropping a folder inserts its path); anything that is
+// not a plain local file URL is skipped.
+func dropFilePath(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "file" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	if u.Host != "" && u.Host != "localhost" {
+		return "", false
+	}
+	if u.Path == "" {
+		return "", false
+	}
+	return u.Path, true
+}
+
+// shellQuotePath returns p unchanged when a POSIX shell needs no
+// quoting for it, else single-quoted (embedded quotes escaped the
+// POSIX way). Dropped paths land as typed input, so they must survive
+// word splitting in the shell (and read back as one path in agents
+// that parse dropped images).
+func shellQuotePath(p string) string {
+	safe := true
+	for _, r := range p {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case strings.ContainsRune("_@%+=:,./-", r):
+		default:
+			safe = false
+		}
+	}
+	if safe {
+		return p
+	}
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 }
 
 // tabItem is one tab in the global bar: its title over its directory, and a
