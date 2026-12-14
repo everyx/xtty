@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/base/dock"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
@@ -1722,5 +1723,54 @@ func TestResizeStripBelowControls(t *testing.T) {
 	plus := app.Find("id:new-tab").WindowFrame()
 	if plus.Origin.Y+plus.Size.Height > strip.Origin.Y && plus.Origin.X+plus.Size.Width > strip.Origin.X {
 		t.Fatalf("new-tab button %v overlaps resize strip %v", plus, strip)
+	}
+}
+
+// TestDividerHUDShowsShares checks a divider drag reports the two
+// neighbouring panes' live shares in the centre pill, and the pill
+// fades away shortly after the drag ends.
+func TestDividerHUDShowsShares(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+	app.Settle()
+	a.ws.onDividerDrag(dock.DividerDrag{Index: 0, Sizes: []core.Points{42, 58}, Phase: core.GestureChanged})
+	app.Settle()
+	if got := a.ws.hudText.Get(); got != "42% · 58%" {
+		t.Fatalf("hud text = %q, want 42%% · 58%%", got)
+	}
+	// The pill sits at the window's centre.
+	hud := app.Find("id:size-hud").WindowFrame()
+	area := app.Find("id:terminal-area").WindowFrame()
+	hc := hud.Origin.Y + hud.Size.Height/2
+	ac := area.Origin.Y + area.Size.Height/2
+	if diff := hc - ac; diff < -2 || diff > 2 {
+		t.Fatalf("hud centre y = %v, terminal area centre = %v", hc, ac)
+	}
+	a.ws.onDividerDrag(dock.DividerDrag{Index: 0, Sizes: []core.Points{42, 58}, Phase: core.GestureEnded})
+	app.WaitUntil(3*time.Second, func() bool { return a.ws.hudText.Get() == "" })
+	if got := a.ws.hudText.Get(); got != "" {
+		t.Fatalf("hud text after linger = %q, want empty", got)
+	}
+}
+
+// TestDividerEndedDoesNotStealSizeFlash checks a divider drag's
+// Ended/Cancelled only lingers the pill when it owns it: a foreign
+// Ended (e.g. a dock-edge drag, ID 0) must not cut into a size flash.
+func TestDividerEndedDoesNotStealSizeFlash(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+	app.Settle()
+	a.ws.flashHUD("99×33", hudDwell)
+	if got := a.ws.hudText.Get(); got != "99×33" {
+		t.Fatalf("hud = %q after size flash, want 99×33", got)
+	}
+	gen := a.ws.hudGen
+	a.ws.onDividerDrag(dock.DividerDrag{ID: 0, Index: 0, Sizes: []core.Points{500}, Phase: core.GestureEnded})
+	app.Settle()
+	if a.ws.hudGen != gen {
+		t.Fatal("foreign Ended bumped hudGen (it stole the size flash)")
+	}
+	if got := a.ws.hudText.Get(); got != "99×33" {
+		t.Fatalf("hud = %q after foreign Ended, want 99×33 untouched", got)
 	}
 }
