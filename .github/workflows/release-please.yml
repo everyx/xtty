@@ -1,0 +1,38 @@
+name: release-please
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      # The tag and release release-please creates are made with
+      # GITHUB_TOKEN, and token-triggered events do not start workflow
+      # runs — with one documented exception: repository_dispatch always
+      # does. Bridge the new tag to release.yml through it.
+      - name: Dispatch the release build
+        if: ${{ steps.release.outputs.releases_created == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            v*.*.*) ;;
+            *) echo "unexpected tag shape: $RELEASE_TAG" >&2; exit 1 ;;
+          esac
+          gh api "repos/${GITHUB_REPOSITORY}/dispatches" -f event_type=xtty-release \
+            -f "client_payload={\"tag\": \"$RELEASE_TAG\"}"
