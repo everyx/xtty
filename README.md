@@ -4,7 +4,7 @@ A terminal emulator for Linux, built with [NSGo](https://nsgo.dev) for its UI ov
 
 English | [简体中文](README.zh-CN.md)
 
-> **Status: early work in progress.** This is a personal terminal project: features and settings are still in flux, and the name is a placeholder until a final one is picked.
+> **Status: early work in progress.** This is a personal terminal project: features and settings are still in flux.
 
 ## Background and goals
 
@@ -14,27 +14,27 @@ Every terminal I tried was missing one of the pieces I need:
 - **foot** is fast and minimal, but its default look is bare and it gives no guidance: no config file is even written until you find the template yourself.
 - **VTE-based terminals** (GNOME Terminal, GNOME Console, …) look polished, but lag on modern keyboard protocols: Shift+Enter to insert a line break is not supported at all.
 
-So this project aims at a terminal that is pleasant by default: a good-looking default theme, native tabs and splits with clear focus, the full set of modern terminal protocols that shells and coding agents rely on (Kitty keyboard protocol, synchronized output, OSC 133 command marks, OSC 7/8/52), a settings page that writes the same TOML file you can edit by hand, and font fallback through the system's fontconfig without manual configuration.
+So this project aims at a terminal that is pleasant by default: a good-looking default theme, native tabs and splits with clear focus, the full set of modern terminal protocols that shells and coding agents rely on (Kitty keyboard protocol, synchronized output, OSC 133 command marks, OSC 7/8/52), a commented TOML config file written on first run that hot-reloads as you edit it, and font fallback through the system's fontconfig without manual configuration.
 
 Non-goals: cloud accounts, a plugin ecosystem, an AI sidebar, or anything that turns the terminal into a do-everything IDE. The terminal itself is the product.
-
-It is built on Ghostty's terminal core (`libghostty-vt`) for VT correctness, with [NSGo](https://nsgo.dev) drawing the native UI in Go.
 
 ## Features
 
 What works today:
 
-- **Real terminals** running your shell, powered by Ghostty's VT engine: colors, styles, wide characters, scrollback, alternate screen, bracketed paste, Kitty keyboard protocol.
-- **Tabs and splits**, as Ghostty has them: a window holds tabs, each tab its own split tree, with one global tab bar on the left (collapsible) that lists every tab and a `+` that opens one at once. When it is folded, hovering the top edge shows a compact title bar with the toggle and the active tab's title. A single pane fills the content area; a split gives each pane a card. Right-click a terminal for the four split directions (left, up, down, right) in the first row of its menu, then Copy, Paste, Select all and Clear. Resize splits, close panes.
-- **Search** the screen and scrollback from the tab bar's search button or `Ctrl+Shift+F`.
+- **Real terminals** running your shell, powered by Ghostty's VT engine: colors, styles, wide characters, scrollback, alternate screen, bracketed paste, Kitty keyboard protocol, Kitty graphics.
+- **Tabs and splits**: a window holds tabs, each tab its own split tree, with one global tab bar fixed on the left that lists every tab and a `+` that opens one at once. The bar collapses to a rail (hover the top edge for a compact title bar) and resizes by dragging its edge — double-click resets the width. A single pane fills the content area edge to edge; a split gives each pane a card with one shared 6pt spacing. Right-click a terminal for the four split directions (left, up, down, right) in the first row of its menu, then Copy, Paste, Select all and Clear. Splits resize by dragging; a pane that exits hands the keyboard back to the pane it was split from.
+- **Motion throughout**: sidebar sliding with trailing contents, pane focus dimming and split fade-ins, tab list changes, the search bar and the size pill all animate on one scale (120–220ms), and everything is instant under reduced motion.
+- **Search** the screen and scrollback from the tab bar's search button or `Ctrl+Shift+F`, with a live match count.
 - **Your language**: the interface follows the system locale, English or Simplified Chinese.
-- **Focus by dimming**: in a split, the unfocused panes dim instead of getting a border (configurable); a lone pane is never dimmed.
-- **Settings page and file**: edit `~/.config/xtty/config.toml` by hand or through the modal settings page. The page writes back to the same file, keeping your comments; the file hot-reloads on save.
+- **Focus by dimming**: in a split, the unfocused panes dim to 70% instead of getting a border; a lone pane is never dimmed.
+- **Configuration file**: hand-edit `~/.config/xtty/config.toml` — it is written with comments on first run and hot-reloads as you save. There is no settings UI yet; the config surface is still moving.
 - **Multiple windows**, each with its own tabs and splits.
 - **Notifications**: programs can raise desktop notifications with OSC 9 and OSC 777.
 - **Window material**: Mica behind the terminal, sidebar and title bar on composited Linux, with an opaque fallback where the compositor cannot blur. It is always on; there is no setting.
 - **Clipboard**: programs may write the clipboard (OSC 52); reading it is off until `clipboard_read = true`, so a program cannot copy out what you had copied elsewhere without a prompt.
-- **Window size remembered** between runs; position is not, because Wayland does not let an app place its own windows.
+- **Cursor shape**: `cursor_style` picks the default cursor — `block`, `bar` (the text caret) or `underline` — and hot-switches live terminals without restarting them. Programs can still request their own shape at runtime.
+- **Window and sidebar size remembered** between runs (the sidebar width persists with the window frame); position is not, because Wayland does not let an app place its own windows.
 
 ## Requirements
 
@@ -59,28 +59,26 @@ The app icon is `assets/Icon.svg`; NSGo packages a PNG, so the scripts generate 
 
 ## Configuration
 
-The file is `~/.config/xtty/config.toml` (or `$XDG_CONFIG_HOME/xtty/config.toml`). It is written with every setting at its default and a comment beside each.
+The file is `~/.config/xtty/config.toml` (or `$XDG_CONFIG_HOME/xtty/config.toml`). It is written with every setting at its default and a comment beside each, and edits reload live.
 
 ```toml
 [appearance]
 theme = ""              # "dark", "light", or "" to follow the desktop
-accent = ""             # an accent color, or "" to follow the desktop
-unfocused_opacity = 0.7 # how much the panes without focus dim, 0.15 to 1
-divider_color = ""      # the split handles' color, or "" for the theme's
 
 [font]
 family = ""             # "" asks the desktop's monospace font, then fontconfig's
 size = 13               # point size
-padding_x = 8
-padding_y = 8
 
 [terminal]
 scrollback = 10485760   # bytes of output kept above the screen
 shell = []              # [] runs your login shell
+confirm_close = true    # ask before closing a terminal whose program still runs
+exit_action = "close"   # "close", "keep" or "restart" when the program exits
 clipboard_read = false  # let programs read the clipboard (OSC 52)
+cursor_style = "block"  # "block", "bar" or "underline"
 ```
 
-`theme` sets the app's light or dark appearance; `accent` replaces the desktop's accent for the tab bar, settings page and focus states. The terminal's own palette stays VS Code's dark/light colors.
+`theme` sets the app's light or dark appearance, following the desktop when empty. The terminal's own palette stays the bundled VS Code dark/light pair; the app chrome follows the desktop's accent and theme.
 
 Missing glyphs fall back through fontconfig on their own: you only name the main family.
 
@@ -93,10 +91,12 @@ Missing glyphs fall back through fontconfig on their own: you only name the main
 | `Ctrl+Shift+E` | Split right in the tab |
 | `Ctrl+Shift+D` | Split down in the tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
-| `Alt+→` / `Alt+←` (also ↓ / ↑) | Next / previous pane in the tab |
+| `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / next tab |
+| `Alt+1` … `Alt+8` | Go to tab 1–8 (the last one if there are fewer) |
+| `Alt+9` | Go to the last tab |
+| `Alt+←` / `Alt+→` (also `↑` / `↓`) | Move focus to the nearest pane in that direction |
 | `Ctrl+Shift+N` | New window |
 | `Ctrl+Shift+F` | Show/hide the search bar |
-| `Ctrl+,` | Show/hide the settings page |
 
 `Ctrl+Shift+C` / `Ctrl+Shift+V` copy and paste, and the middle click pastes the primary selection, as terminals on Linux do.
 
@@ -115,13 +115,14 @@ The UI tests run headless through NSGo's test harness (`internal/app/app_test.go
 xvfb-run -a go run .
 ```
 
+Releases go through release-please: pushing to `master` maintains a release PR (CHANGELOG, version bump in `nsgo.yaml` and the manifest); merging it tags the release, and the dispatch-bridged `release.yml` workflow builds and uploads the packages.
+
 ## Known limitations
 
 - Tabs cannot be reordered by dragging them yet, and dragging a tab to another window is not implemented.
-- The terminal's palette does not follow the accent color; only the app's chrome does.
+- The terminal's palette is fixed (VS Code dark/light); only the app's chrome follows the desktop accent and theme.
 - A `-channel store` Flatpak manifest needs `--filesystem=home` added to its `finish-args` by hand: a sandboxed terminal otherwise sees an empty home.
-- `line_height` is not implemented: the font's metrics decide the line height. An older file that still sets it keeps parsing, and the value is ignored; new files do not write it.
-- Session restore (reopening the tabs and splits of the last run) is planned; only the window size and maximized state survive a restart.
+- Session restore (reopening the tabs and splits of the last run) is planned; only the window size, maximized state and sidebar width survive a restart.
 - Splits are resized by dragging but not rearranged; a pane cannot be dragged into another tab yet.
 
 ## License
