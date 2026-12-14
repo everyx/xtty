@@ -864,7 +864,7 @@ var appPassKeys = []string{
 	"ctrl+shift+t", "ctrl+shift+w", "ctrl+shift+e", "ctrl+shift+d", "ctrl+shift+n", "ctrl+shift+f",
 	"ctrl+tab", "ctrl+shift+tab", "ctrl+pageup", "ctrl+pagedown",
 	"alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9",
-	"alt+left", "alt+right", "alt+up", "alt+down",
+	"ctrl+alt+left", "ctrl+alt+right", "ctrl+alt+up", "ctrl+alt+down",
 }
 
 // Tab bar metrics: the fixed left bar's width and the padding around its

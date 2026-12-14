@@ -92,7 +92,7 @@ cursor_style = "block"  # 默认光标形状："block"、"bar" 或 "underline"
 | `Ctrl+PageUp` / `Ctrl+PageDown` | 上个 / 下个标签 |
 | `Alt+1` … `Alt+8` | 跳到第 1–8 个标签（标签更少时停在最后一个） |
 | `Alt+9` | 跳到最后一个标签 |
-| `Alt+←` / `Alt+→`（含 `↑` / `↓`） | 焦点移到该方向最近的窗格 |
+| `Ctrl+Alt+←` / `Ctrl+Alt+→`（含 `↑` / `↓`） | 焦点移到该方向最近的窗格 |
 | `Ctrl+Shift+N` | 新窗口 |
 | `Ctrl+Shift+F` | 显示/隐藏搜索条 |
 

@@ -111,7 +111,8 @@ func (a *App) mayClose(ws *Workspace) bool {
 
 // hookKeys binds the window's shortcuts: Control+Shift+T a tab, +W one
 // closed, +E and +D splits, +F the search bar, +N a window, Control+Tab the
-// next tab (with Shift the previous), and Alt with an arrow the panes.
+// next tab (with Shift the previous), and Ctrl+Alt with an arrow the panes
+// (Alt+arrows stay with the program: Pi binds Alt+Up/Down itself).
 //
 // They are key bindings, not a root OnKeyDown handler: a terminal with the
 // focus hears keys itself, and only a binding with KeyAlways reaches past it.
@@ -156,10 +157,10 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 			bind(fmt.Sprintf("alt+%d", n), func() { ws.gotoTab(n) })
 		}
 		bind("alt+9", func() { ws.gotoLastTab() })
-		bind("alt+right", func() { a.focusDirection(ws, 1, 0) })
-		bind("alt+down", func() { a.focusDirection(ws, 0, 1) })
-		bind("alt+left", func() { a.focusDirection(ws, -1, 0) })
-		bind("alt+up", func() { a.focusDirection(ws, 0, -1) })
+		bind("ctrl+alt+right", func() { a.focusDirection(ws, 1, 0) })
+		bind("ctrl+alt+down", func() { a.focusDirection(ws, 0, 1) })
+		bind("ctrl+alt+left", func() { a.focusDirection(ws, -1, 0) })
+		bind("ctrl+alt+up", func() { a.focusDirection(ws, 0, -1) })
 	})
 }
 

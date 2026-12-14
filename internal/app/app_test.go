@@ -1369,16 +1369,16 @@ func TestDirectionalFocusMovesGeometrically(t *testing.T) {
 			t.Fatalf("%s: active = %q, want %q", name, got, want)
 		}
 	}
-	key("alt+up", "term-2")
-	key("alt+left", "term-1")
+	key("ctrl+alt+up", "term-2")
+	key("ctrl+alt+left", "term-1")
 	// Both right neighbours are equidistant from the tall pane; the
 	// smaller key wins the tie.
-	key("alt+right", "term-2")
-	key("alt+down", "term-3")
+	key("ctrl+alt+right", "term-2")
+	key("ctrl+alt+down", "term-3")
 	// No wrap at the right edge, and nothing below the tall pane.
-	key("alt+right", "term-3")
-	key("alt+left", "term-1")
-	key("alt+down", "term-1")
+	key("ctrl+alt+right", "term-3")
+	key("ctrl+alt+left", "term-1")
+	key("ctrl+alt+down", "term-1")
 }
 
 func absf(v float32) float32 {
@@ -1772,5 +1772,28 @@ func TestDividerEndedDoesNotStealSizeFlash(t *testing.T) {
 	}
 	if got := a.ws.hudText.Get(); got != "99×33" {
 		t.Fatalf("hud = %q after foreign Ended, want 99×33 untouched", got)
+	}
+}
+
+// TestAltArrowsReachTheProgram checks bare Alt+direction is not stolen
+// by split-focus navigation: it goes to the terminal (programs like Pi
+// bind Alt+Up themselves), while Ctrl+Alt+direction moves focus.
+func TestAltArrowsReachTheProgram(t *testing.T) {
+	app, a := start(t, config.Default())
+	tab := a.ws.activeTab()
+	a.ws.scope.Post(func() { a.splitPaneAt(a.ws.scope, a.ws, tab, "term-1", core.PlaceBottom) })
+	app.Settle()
+	if got := tab.activePanel.Get(); got != "term-2" {
+		t.Fatalf("active = %q after split, want term-2", got)
+	}
+	app.Key("alt+up")
+	app.Settle()
+	if got := tab.activePanel.Get(); got != "term-2" {
+		t.Fatalf("active = %q after bare Alt+Up, want term-2 (the key belongs to the program)", got)
+	}
+	app.Key("ctrl+alt+up")
+	app.Settle()
+	if got := tab.activePanel.Get(); got != "term-1" {
+		t.Fatalf("active = %q after Ctrl+Alt+Up, want term-1", got)
 	}
 }

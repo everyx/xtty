@@ -94,7 +94,7 @@ Missing glyphs fall back through fontconfig on their own: you only name the main
 | `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / next tab |
 | `Alt+1` … `Alt+8` | Go to tab 1–8 (the last one if there are fewer) |
 | `Alt+9` | Go to the last tab |
-| `Alt+←` / `Alt+→` (also `↑` / `↓`) | Move focus to the nearest pane in that direction |
+| `Ctrl+Alt+←` / `Ctrl+Alt+→` (also `↑` / `↓`) | Move focus to the nearest pane in that direction |
 | `Ctrl+Shift+N` | New window |
 | `Ctrl+Shift+F` | Show/hide the search bar |
 
