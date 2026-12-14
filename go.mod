@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/nsgo-dev/nsgo v0.6.1-nightly.20261213.0.20261214002005-be7b77150654
+	github.com/nsgo-dev/nsgo v0.6.1-nightly.20261213.0.20261214114814-11a9b7392356
 )
 
 require (
