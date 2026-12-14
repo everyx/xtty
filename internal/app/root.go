@@ -116,6 +116,7 @@ func (a *App) mayClose(ws *Workspace) bool {
 // The terminal's PassKeys lists the same strokes, so its own bindings leave
 // them to these.
 func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
+
 	cx.Effect(func() {
 		bind := func(key string, fn func()) {
 			cx.OnKeyWith(key, core.KeyOptions{When: core.KeyAlways}, fn)
@@ -126,6 +127,25 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 		bind("ctrl+shift+d", func() { a.split(cx, ws, false) })
 		bind("ctrl+shift+n", func() { a.newWindow(cx) })
 		bind("ctrl+shift+f", ws.toggleSearch)
+		// Escape cancels an active tab drag. The binding is permanent,
+		// so when nothing is dragging it must not swallow the key: it
+		// forwards a bare Esc to the active terminal instead (and a
+		// search bar, when open, closes as it would have anyway).
+		cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, func() {
+			if ws.dragArmed {
+				ws.endTabDrag(false)
+				return
+			}
+			if ws.searchOpen.Get() {
+				ws.closeSearch()
+				return
+			}
+			if t := ws.activeTab(); t != nil {
+				if ts, ok := a.Terminal(t.activePanel.Get()); ok && ts.Term() != nil {
+					ts.Term().SendKey("escape")
+				}
+			}
+		})
 		bind("ctrl+tab", func() { ws.cycleTab(1) })
 		bind("ctrl+shift+tab", func() { ws.cycleTab(-1) })
 		bind("ctrl+pageup", func() { ws.cycleTab(-1) })

@@ -79,6 +79,33 @@ type Workspace struct {
 	barDragging  bool
 	barDragX     core.Points
 	barDragStart core.Points
+	// Tab drag state. tabBounds remembers each row's last layout (origin
+	// relative to the tab list); the drag* fields track one row drag:
+	// armed on pointer-down, active past the threshold. dragKey/dragDY/
+	// dragSlot are signals so the dragged row, its siblings and the
+	// insertion indicator re-render as the pointer moves.
+	tabBounds    map[string]core.Bounds
+	tabListSize  core.Size
+	dragKey      *core.Signal[string]
+	dragDY       *core.Signal[core.Points]
+	dragSlot     *core.Signal[int]
+	dragArmed    bool
+	dragActive   bool
+	dragTab      *Tab
+	dragStartY   core.Points
+	dragDownDY   core.Points // pointer's offset inside the row at press time
+	dragDownDX   core.Points
+	dragLastX    core.Points
+	dragListTop  core.Points // tab list's top-left in page points, from the press
+	dragListLeft core.Points
+	dragLastY    core.Points
+	dragFrom     int
+	dragGen      int
+	dragBounds   map[string]core.Bounds
+	dragOthers   []*Tab
+	// suppressPress swallows the next pointer press (set when a drag
+	// ends, consumed by the row's OnPress; keyboard presses exempt).
+	suppressPress bool
 }
 
 // Tab is one tab: its split tree (a dock area over its own layout), the
@@ -125,7 +152,9 @@ func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
 		topHover:   core.NewSignal(cx, false), topReveal: core.NewSignal(cx, float32(0)),
 		topSuppressed: core.NewSignal(cx, false),
 		hudText:       core.NewSignal(cx, ""), hudAlpha: core.NewSignal(cx, float32(0)),
-		menuOpen: core.NewSignal(cx, ""), areaFrame: core.NewSignal(cx, core.Bounds{})}
+		menuOpen: core.NewSignal(cx, ""), areaFrame: core.NewSignal(cx, core.Bounds{}),
+		tabBounds: map[string]core.Bounds{},
+		dragKey:   core.NewSignal(cx, ""), dragDY: core.NewSignal(cx, core.Points(0)), dragSlot: core.NewSignal(cx, 0)}
 	w.newTab(c, "")
 	// The window controls follow the folded title bar: hidden while the bar is
 	// hidden, shown with it on hover, and shown whenever the sidebar is open.
@@ -227,6 +256,8 @@ func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
 			})
 		})
 	})
+	// Escape cancels an active tab drag: see the dragKey-keyed binding
+	// in hookKeys (root.go), which exists only while a drag is active.
 	// Escape closes the search bar before it goes back from the window.
 	cx.OnBackPress(func() bool {
 		if !w.searchOpen.Get() {
@@ -235,6 +266,7 @@ func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
 		w.closeSearch()
 		return true
 	})
+
 	return w
 }
 
@@ -357,11 +389,22 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 			if w.barDragging {
 				w.setBarWidth(w.barDragStart+(ev.PagePosition.X-w.barDragX), false)
 			}
+			w.tabDragMove(ev.PagePosition)
+		},
+		// Phase 1: leaving the window cancels the drag; the pointer is
+		// gone, and nothing outside can complete it (cross-window
+		// completion is a later phase's explicit semantics).
+		OnMouseLeave: func(core.MouseEvent) {
+			if w.dragArmed {
+				w.endTabDrag(false)
+			}
 		},
 		OnPressUp: func(core.PressEvent) {
 			if w.barDragging {
 				w.barDragging = false
 				w.app.saveBarWidth()
+			} else if w.dragArmed {
+				w.endTabDrag(true)
 			}
 		},
 		Children: children}
@@ -900,7 +943,7 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 	// The tab list takes the height the controls and footer leave, so the
 	// footer stays at the bottom; its blank room is the window's drag
 	// handle, the tabs in it being controls of their own.
-	tabListStyle := core.Style{Direction: core.Column, Gap: 4, MinWidth: core.Pt(0), MinHeight: core.Pt(0), FlexGrow: 1,
+	tabListStyle := core.Style{Direction: core.Column, Gap: 4, MinWidth: core.Pt(0), MinHeight: core.Pt(0), FlexGrow: 1, Position: core.Relative,
 		Overflow: core.Hidden, AlignItems: core.AlignStretch, Width: core.Pct(100)}
 	search := ui.IconButton{Icon: lucide.Search, Label: i18n.T(cx, i18n.Search), TestID: "search-toggle", Size: shellButtonSize,
 		IconSize: shellIconSize, Tint: iconTint, Selected: w.searchOpen.Get, OnPress: w.toggleSearch}
@@ -941,7 +984,7 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 		}, Children: []core.Node{
 			w.tabBarControls(cx),
 			core.View{TestID: "tab-list", Role: core.RoleTabList, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
-				Style: tabListStyle, Children: []core.Node{tabs}},
+				OnLayout: func(b core.Bounds) { w.tabListSize = b.Size }, Style: tabListStyle, Children: []core.Node{tabs, w.tabDragIndicator(cx)}},
 			footer,
 		}},
 		w.barResizeHandle(),
@@ -1033,6 +1076,193 @@ func (w *Workspace) barResizeHandle() core.Node {
 		}}
 }
 
+// tabDragThreshold is how far a tab press must travel before it counts
+// as a drag rather than a click.
+const tabDragThreshold core.Points = 6
+
+// armTabDrag starts tracking a possible tab drag from a press on t's row.
+// Presses on the close button (rightmost 32pt), double clicks, and any
+// drag while the bar slides or holds fewer than two tabs never arm.
+func (w *Workspace) armTabDrag(t *Tab, ev core.MouseButtonEvent) {
+	if w.dragArmed || ev.Button != core.MouseButtonLeft || ev.Clicks != 1 {
+		return
+	}
+	if w.sliding.Get() || len(w.tabs.Get()) < 2 {
+		return
+	}
+	if b, ok := w.tabBounds[t.key]; ok && ev.Position.X >= b.Size.Width-32 {
+		return
+	}
+	w.dragArmed = true
+	w.dragActive = false
+	w.dragTab = t
+	w.dragStartY = ev.PagePosition.Y
+	w.dragDownDY = ev.Position.Y
+	w.dragDownDX = ev.Position.X
+	w.dragLastY = ev.PagePosition.Y
+	w.dragLastX = ev.PagePosition.X
+	w.dragLastY = ev.PagePosition.Y
+	w.dragFrom = -1
+	for i, x := range w.tabs.Get() {
+		if x == t {
+			w.dragFrom = i
+		}
+	}
+	w.dragGen++
+}
+
+// tabDragMove advances the drag to page Y. Past the threshold it
+// activates: snapshots row bounds, binds Escape, and from then on the
+// dragged row follows the pointer and the insertion slot tracks it.
+func (w *Workspace) tabDragMove(p core.Point) {
+	if !w.dragArmed {
+		return
+	}
+	y := p.Y
+	w.dragLastX = p.X
+	w.dragLastY = y
+	dy := y - w.dragStartY
+	if !w.dragActive {
+		if dy < -tabDragThreshold || dy > tabDragThreshold {
+			w.dragActive = true
+			w.dragKey.Set(w.dragTab.key)
+			w.dragBounds = make(map[string]core.Bounds, len(w.tabBounds))
+			for k, b := range w.tabBounds {
+				w.dragBounds[k] = b
+			}
+			// The list's top edge in page points: the press point minus
+			// its offset inside the row, minus the row's offset in the list.
+			w.dragListTop = w.dragStartY - w.dragDownDY - w.dragBounds[w.dragTab.key].Origin.Y
+			w.dragListLeft = w.dragLastX - w.dragDownDX - w.dragBounds[w.dragTab.key].Origin.X
+			others := make([]*Tab, 0, len(w.tabs.Get())-1)
+			for _, x := range w.tabs.Get() {
+				if x != w.dragTab {
+					others = append(others, x)
+				}
+			}
+			w.dragOthers = others
+
+		}
+	}
+	if w.dragActive {
+		w.dragDY.Set(dy)
+		w.dragSlot.Set(w.tabDragSlot(dy))
+	}
+}
+
+// tabDragSlot is the insertion index among the non-dragged tabs for a
+// pointer that has travelled dy from the dragged row's start: other
+// rows whose centre the dragged row's centre has passed count before it.
+func (w *Workspace) tabDragSlot(dy core.Points) int {
+	b, ok := w.dragBounds[w.dragTab.key]
+	if !ok {
+		return w.dragFrom
+	}
+	centre := b.Origin.Y + b.Size.Height/2 + dy
+	slot := 0
+	for _, x := range w.dragOthers {
+		ob, ok := w.dragBounds[x.key]
+		if !ok {
+			continue
+		}
+		if ob.Origin.Y+ob.Size.Height/2 < centre {
+			slot++
+		}
+	}
+	return slot
+}
+
+// endTabDrag finishes the current drag. commit=true drops the tab at
+// the tracked slot (reordering in one batch with the list animation
+// armed); false cancels back to the original order. A drag that became
+// active swallows the press that follows the release, so dropping a
+// tab does not also select it.
+func (w *Workspace) endTabDrag(commit bool) {
+	if !w.dragArmed {
+		return
+	}
+	w.dragArmed = false
+	wasActive := w.dragActive
+	w.dragActive = false
+	w.dragGen++
+
+	tab := w.dragTab
+	w.dragTab = nil
+	w.dragKey.Set("")
+	w.dragDY.Set(0)
+	if wasActive {
+		w.suppressPress = true
+		defer w.refocusActive()
+	}
+	// Releasing outside the tab list cancels rather than drops: the
+	// slot math is only meaningful over the list itself.
+	if commit && wasActive && (w.dragLastY < w.dragListTop || w.dragLastY > w.dragListTop+w.tabListSize.Height ||
+		w.dragLastX < w.dragListLeft || w.dragLastX > w.dragListLeft+w.tabListSize.Width+tabBarPadding) {
+		commit = false
+	}
+	if !commit || !wasActive || tab == nil {
+		return
+	}
+	tabs := w.tabs.Get()
+	idx := -1
+	for i, x := range tabs {
+		if x == tab {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	slot := w.dragSlot.Get()
+	if slot < 0 {
+		slot = 0
+	}
+	if slot > len(tabs)-1 {
+		slot = len(tabs) - 1
+	}
+	// slot counts the other tabs before the insertion point, which is
+	// also the dragged tab's index once reinserted among them.
+	final := slot
+	if final == idx {
+		return
+	}
+	next := make([]*Tab, 0, len(tabs))
+	next = append(next, tabs[:idx]...)
+	next = append(next, tabs[idx+1:]...)
+	next = append(next, nil)
+	copy(next[final+1:], next[final:])
+	next[final] = tab
+	w.animateTabList()
+	w.tabs.Set(next)
+}
+
+// tabDragIndicator is the insertion line shown at the slot a dragged
+// tab would land in: a 2pt accent bar in the 4pt gap above the row at
+// that slot (below the last row when the slot is at the end).
+func (w *Workspace) tabDragIndicator(cx *core.Scope) core.Node {
+	return core.Show{When: func() bool { return w.dragKey.Get() != "" }, Then: func(*core.Scope) core.Node {
+		return core.View{TestID: "tab-drag-indicator", StyleFunc: func() core.Style {
+			slot := w.dragSlot.Get()
+			top := core.Points(0)
+			if len(w.dragOthers) > 0 {
+				if slot < len(w.dragOthers) {
+					top = w.dragBounds[w.dragOthers[slot].key].Origin.Y - 3
+				} else {
+					last := w.dragBounds[w.dragOthers[len(w.dragOthers)-1].key]
+					top = last.Origin.Y + last.Size.Height + 1
+				}
+			}
+			if top < 0 {
+				top = 0
+			}
+			if max := w.tabListSize.Height - 2; max > 0 && top > max {
+				top = max
+			}
+			return core.Style{Position: core.Absolute, Top: core.Pt(top), Left: core.Pt(0), Right: core.Pt(0), Height: core.Pt(2), Background: cx.Palette().Accent, CornerRadius: 1, ZIndex: 5, PointerEvents: core.PointerEventsNone}
+		}}
+	}}
+}
+
 // tabItem is one tab in the global bar: its title over its directory, and a
 // close button shown on the selected tab or under the pointer. Pressing it
 // shows the tab.
@@ -1086,8 +1316,33 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 				StyleFunc: ui.Colored(uiColors.Background)}}}
 	}}
 	return core.View{TestID: "tab-" + t.key, Role: core.RoleTab, Label: t.key, Selected: selected, Tooltip: tip,
-		OnLayout:     func(b core.Bounds) { rowWidth.Set(b.Size.Width) },
-		OnPress:      func(core.PressEvent) { w.selectTab(t) },
+		OnLayout: func(b core.Bounds) {
+			w.tabBounds[t.key] = b
+			rowWidth.Set(b.Size.Width)
+		},
+		OnMouseDown: func(ev core.MouseButtonEvent) { w.armTabDrag(t, ev) },
+		OnMouseUp: func(ev core.MouseButtonEvent) {
+			if !w.dragArmed || w.dragTab != t {
+				return
+			}
+			if ev.Clicks == 0 {
+				// Focus was lost mid-drag: the release never really lands.
+				w.endTabDrag(false)
+				return
+			}
+			// MouseUp is dispatched to the pressed view only, never to
+			// ancestors, so the drop completes here; the root's OnPressUp
+			// is the same call on backends that synthesize it (endTabDrag
+			// is idempotent, whichever lands first wins).
+			w.endTabDrag(true)
+		},
+		OnPress: func(ev core.PressEvent) {
+			if !ev.Keyboard && w.suppressPress {
+				w.suppressPress = false
+				return
+			}
+			w.selectTab(t)
+		},
 		OnMouseEnter: func(core.MouseEvent) { t.hover.Set(true) },
 		OnMouseLeave: func(core.MouseEvent) { t.hover.Set(false) },
 		Style:        style,
@@ -1095,6 +1350,14 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 			s := core.Style{Hover: &core.Style{Background: fill(0.12)}}
 			if selected() {
 				s.Background, s.Hover = fill(0.22), &core.Style{Background: fill(0.26)}
+			}
+			if w.dragKey.Get() != "" {
+				// While a row is being dragged, hover belongs to the drag:
+				// siblings stop lighting up, the dragged row follows.
+				s.Hover = nil
+				if w.dragKey.Get() == t.key {
+					s.Transform = core.Transform{TranslateY: w.dragDY.Get()}
+				}
 			}
 			return s
 		},
@@ -1109,6 +1372,9 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 				o := float32(0)
 				if selected() || t.hover.Get() {
 					o = 1
+				}
+				if w.dragKey.Get() != "" && w.dragKey.Get() != t.key {
+					o = 0
 				}
 				return core.Style{Opacity: core.Alpha(o), Transition: fadeTransition(cx, paneFade)}
 			}, Children: []core.Node{close}},
