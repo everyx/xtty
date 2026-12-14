@@ -24,6 +24,9 @@ func (a *App) Root(cx *core.Scope) core.Node {
 // init makes the main window's workspace and the signals the app reads, once.
 func (a *App) init(cx *core.Scope) {
 	a.scope = cx
+	if a.appScope == nil {
+		a.appScope = cx
+	}
 	a.cfg = core.NewSignalFunc(cx, a.cfgValue, sameConfig)
 	a.barWidthInit = core.Points(tabBarWidth)
 	if a.frame != nil {
@@ -35,7 +38,7 @@ func (a *App) init(cx *core.Scope) {
 	// running instance as a reopen: open a fresh window, the way
 	// terminals do. Without a handler the platform only raises the
 	// main window, and the launch looks like it did nothing.
-	cx.OnReopen(func() { a.newWindow(cx) })
+	a.appScope.Run(func() { a.appScope.OnReopen(func() { a.newWindow(a.appScope) }) })
 	cx.Effect(func() { a.applyPresentation(cx) })
 	a.ws = a.NewWorkspace(cx, a.cfg.Get())
 }

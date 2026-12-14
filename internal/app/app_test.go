@@ -840,7 +840,7 @@ func TestSplitPaneExitKeepsTheOther(t *testing.T) {
 	if _, ok := a.Terminal("term-2"); !ok {
 		t.Fatal("no second terminal")
 	}
-	a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, "term-2", 0) })
+	a.ws.scope.Post(func() { a.exited("term-2", 0) })
 	app.Settle()
 	if app.Exists("id:terminal-term-2") {
 		t.Fatal("the exited pane stayed")
@@ -1000,7 +1000,7 @@ func TestContextMenuSplitPaneExitClosesIt(t *testing.T) {
 	if _, ok := a.Terminal("term-2"); !ok {
 		t.Fatal("no second terminal")
 	}
-	a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, "term-2", 0) })
+	a.ws.scope.Post(func() { a.exited("term-2", 0) })
 	app.Settle()
 	if app.Exists("id:terminal-term-2") {
 		t.Fatal("the exited hover-created pane stayed")
@@ -1146,7 +1146,7 @@ func TestSplitCards(t *testing.T) {
 		t.Fatalf("the split cards have no gap: first %v, second %v", first, second)
 	}
 	shot(t, app, "split-cards")
-	a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, "term-2", 0) })
+	a.ws.scope.Post(func() { a.exited("term-2", 0) })
 	app.Settle()
 	term := app.Find("id:terminal-term-1").WindowFrame()
 	cards := app.Find("id:terminal-area").WindowFrame()
@@ -1249,7 +1249,7 @@ func TestSplitFocusReturnsToCreator(t *testing.T) {
 		t.Fatalf("active = %q, want term-3 after the second split", got)
 	}
 	exit := func(key string) {
-		a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, key, 0) })
+		a.ws.scope.Post(func() { a.exited(key, 0) })
 		app.Settle()
 	}
 	exit("term-3")
@@ -1273,7 +1273,7 @@ func TestSplitFocusClimbsPastExitedCreator(t *testing.T) {
 	}
 	tab := a.ws.activeTab()
 	exit := func(key string) {
-		a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, key, 0) })
+		a.ws.scope.Post(func() { a.exited(key, 0) })
 		app.Settle()
 	}
 	exit("term-2")
@@ -1298,7 +1298,7 @@ func TestSplitFocusFallbackWhenChainGone(t *testing.T) {
 	a.ws.scope.Post(func() { a.splitPaneAt(a.ws.scope, a.ws, tab, "term-1", core.PlaceRight) })
 	app.Settle()
 	exit := func(key string) {
-		a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, key, 0) })
+		a.ws.scope.Post(func() { a.exited(key, 0) })
 		app.Settle()
 	}
 	exit("term-1")
@@ -1642,5 +1642,78 @@ func TestSaveBarWidthLastWriterWins(t *testing.T) {
 	a.saveBarWidth(ws2)
 	if got := a.frame.GetUntracked().BarWidth; got != 260 {
 		t.Fatalf("after second save = %v, want 260 (last writer wins)", got)
+	}
+}
+
+// TestWorkspaceRegistryResolvesPanels checks the app-level registry knows
+// the live workspace and resolves a panel to it (the lookup terminal
+// callbacks use at fire time, so a tab's exit lands in its current home
+// even after moving windows).
+func TestWorkspaceRegistryResolvesPanels(t *testing.T) {
+	app, a := start(t, config.Default())
+	_ = app
+	if len(a.workspaces) != 1 || a.workspaces[0] != a.ws {
+		t.Fatalf("workspaces = %v, want just the started one", a.workspaces)
+	}
+	if got := a.wsOfPanel("term-1"); got != a.ws {
+		t.Fatalf("wsOfPanel(term-1) = %v, want the started workspace", got)
+	}
+	if got := a.wsOfPanel("term-nope"); got != nil {
+		t.Fatalf("wsOfPanel(term-nope) = %v, want nil", got)
+	}
+	if a.anchorScope() == nil {
+		t.Fatal("anchor scope is nil after init")
+	}
+}
+
+// TestMoveTabToOtherWorkspace checks the cross-window transfer itself:
+// the tab object (and its sessions) move to the target workspace, active
+// follows it there, and a later panel exit lands in the new home via the
+// registry instead of being discarded against the dead source.
+func TestMoveTabToOtherWorkspace(t *testing.T) {
+	app, a := start(t, config.Default())
+	// Source holds two tabs so moving one out is allowed.
+	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	app.Settle()
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	tab := a.ws.tabs.Get()[0]
+	panel := tab.activePanel.Get()
+	if !a.moveTabTo(tab, a.ws, ws2, 1) {
+		t.Fatal("moveTabTo refused a legal transfer")
+	}
+	if got := len(a.ws.tabs.Get()); got != 1 {
+		t.Fatalf("source tabs = %d after move, want 1", got)
+	}
+	if got := ws2.tabs.Get(); len(got) != 2 || got[1] != tab {
+		t.Fatalf("target tabs = %v, want moved tab second", got)
+	}
+	if got := a.wsOfPanel(panel); got != ws2 {
+		t.Fatalf("wsOfPanel(%s) after move = %v, want target workspace", panel, got)
+	}
+	if got := ws2.active.Get(); got != tab.key {
+		t.Fatalf("target active = %q, want migrated %q", got, tab.key)
+	}
+	// The moved tab's only panel exits: with the default exit action it
+	// closes the migrated tab in its new workspace (not a discard).
+	a.exited(panel, 0)
+	app.Settle()
+	for _, x := range ws2.tabs.Get() {
+		if x == tab {
+			t.Fatal("migrated tab survived its only panel's exit")
+		}
+	}
+}
+
+// TestMoveTabRefusesLastTab checks a window's only tab cannot be moved
+// out (the source would close under the drag).
+func TestMoveTabRefusesLastTab(t *testing.T) {
+	_, a := start(t, config.Default())
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	tab := a.ws.tabs.Get()[0]
+	if a.moveTabTo(tab, a.ws, ws2, 0) {
+		t.Fatal("moveTabTo accepted moving the only tab out")
+	}
+	if got := len(a.ws.tabs.Get()); got != 1 {
+		t.Fatalf("source tabs = %d after refused move, want 1", got)
 	}
 }
