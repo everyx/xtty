@@ -1078,10 +1078,13 @@ func (w *Workspace) setBarWidth(width core.Points) {
 
 // barResizeHandle is the sidebar's right-edge drag strip: dragging it
 // resizes the bar live (the root view tracks the pointer), and a double
-// click puts the default width back.
+// click puts the default width back. The strip starts below the
+// controls row: full-height, it would cover the new-tab button's right
+// edge (the last child wins hit-testing), so pressing the plus there
+// started a sidebar resize instead of a new tab.
 func (w *Workspace) barResizeHandle() core.Node {
 	return core.View{TestID: "tab-bar-resize", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
-		Style: core.Style{Position: core.Absolute, Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0), Width: core.Pt(8), ZIndex: 10, Cursor: core.CursorColResize},
+		Style: core.Style{Position: core.Absolute, Right: core.Pt(0), Top: core.Pt(TitleBarHeight), Bottom: core.Pt(0), Width: core.Pt(8), ZIndex: 10, Cursor: core.CursorColResize},
 		OnMouseDown: func(ev core.MouseButtonEvent) {
 			if ev.Button != core.MouseButtonLeft {
 				return

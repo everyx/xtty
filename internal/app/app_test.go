@@ -1707,3 +1707,20 @@ func TestDropFilePath(t *testing.T) {
 		}
 	}
 }
+
+// TestResizeStripBelowControls checks the sidebar resize strip starts at
+// or below the controls row, so it can never cover the new-tab button
+// at the sidebar's right edge (pressing plus there used to start a
+// sidebar resize instead).
+func TestResizeStripBelowControls(t *testing.T) {
+	app, _ := start(t, config.Default())
+	strip := app.Find("id:tab-bar-resize").WindowFrame()
+	bar := app.Find("id:tab-bar").WindowFrame()
+	if strip.Origin.Y < bar.Origin.Y+core.Points(TitleBarHeight) {
+		t.Fatalf("resize strip starts at y=%v, want at or below controls bottom %v", strip.Origin.Y, bar.Origin.Y+core.Points(TitleBarHeight))
+	}
+	plus := app.Find("id:new-tab").WindowFrame()
+	if plus.Origin.Y+plus.Size.Height > strip.Origin.Y && plus.Origin.X+plus.Size.Width > strip.Origin.X {
+		t.Fatalf("new-tab button %v overlaps resize strip %v", plus, strip)
+	}
+}
