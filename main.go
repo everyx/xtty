@@ -25,6 +25,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "xtty:", err)
 		}
 		a := xtty.New(c)
+		a.SetAppScope(app)
 		if err != nil {
 			a.Reload(c, err)
 		}
