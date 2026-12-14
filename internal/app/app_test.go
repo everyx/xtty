@@ -1644,3 +1644,66 @@ func TestSaveBarWidthLastWriterWins(t *testing.T) {
 		t.Fatalf("after second save = %v, want 260 (last writer wins)", got)
 	}
 }
+
+// TestFileDropInsertsQuotedPaths checks files dropped on a pane land at
+// the cursor as shell-quoted paths (the paste Ghostty/xterm perform),
+// so shells and agents receive them as typed input.
+func TestFileDropInsertsQuotedPaths(t *testing.T) {
+	app, a := start(t, config.Default())
+	ts, ok := a.Terminal("term-1")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no terminal term-1")
+	}
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "shot.png")
+	spaced := filepath.Join(dir, "my shot.png")
+	for _, p := range []string{plain, spaced} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uri := func(p string) string {
+		return "file://" + strings.ReplaceAll(p, " ", "%20")
+	}
+	app.DropFiles("id:pane-term-1", uri(plain), uri(spaced))
+	want := plain + " '" + spaced + "'"
+	app.WaitUntil(5*time.Second, func() bool { return strings.Contains(ts.Term().Text(), want) })
+	if got := ts.Term().Text(); !strings.Contains(got, want) {
+		t.Fatalf("terminal does not show dropped paths %q:\n%s", want, got)
+	}
+}
+
+func TestShellQuotePath(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"/tmp/shot.png", "/tmp/shot.png"},
+		{"/tmp/my shot.png", "'/tmp/my shot.png'"},
+		{"/tmp/it's.png", `'/tmp/it'\''s.png'`},
+		{"/tmp/a$b.png", "'/tmp/a$b.png'"},
+		{"/tmp/a;b.png", "'/tmp/a;b.png'"},
+	} {
+		if got := shellQuotePath(tc.in); got != tc.want {
+			t.Errorf("shellQuotePath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestDropFilePath(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		path string
+		ok   bool
+	}{
+		{"file:///tmp/a.png", "/tmp/a.png", true},
+		{"file:///tmp/my%20shot.png", "/tmp/my shot.png", true},
+		{"file:///tmp/a%20b/c.png", "/tmp/a b/c.png", true},
+		{"https://example.com/a.png", "", false},
+		{"file://remotehost/tmp/a.png", "", false},
+		{"file:///tmp/a.png?x=1", "", false},
+		{"", "", false},
+	} {
+		p, ok := dropFilePath(tc.in)
+		if ok != tc.ok || (ok && p != tc.path) {
+			t.Errorf("dropFilePath(%q) = (%q, %v), want (%q, %v)", tc.in, p, ok, tc.path, tc.ok)
+		}
+	}
+}
