@@ -1870,3 +1870,68 @@ func TestMoveTabRefusesLastTab(t *testing.T) {
 		t.Fatalf("source tabs = %d after refused move, want 1", got)
 	}
 }
+
+// TestCloseDraggedTabMidDrag checks closing the dragged tab (keyboard)
+// tears the drag down: no armed state, no live session, no claims left
+// in other windows for a later click to hijack.
+func TestCloseDraggedTabMidDrag(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
+	if !a.ws.dragActive || a.dragSess == nil {
+		t.Fatal("drag did not activate a session")
+	}
+	ws2.dragInSlot.Set(0) // a stale claim from the "other window"
+	tab := a.ws.tabs.Get()[0]
+	a.ws.scope.Post(func() { a.ws.closeTabNow(a.ws.scope, tab) })
+	app.Settle()
+	if a.ws.dragArmed || a.ws.dragActive {
+		t.Fatal("drag still armed after its tab closed")
+	}
+	if a.dragSess != nil {
+		t.Fatalf("drag session = %+v after tab close, want nil", a.dragSess)
+	}
+	if got := ws2.dragInSlot.Get(); got != -1 {
+		t.Fatalf("other window claim = %d after tab close, want -1", got)
+	}
+	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-3"}) {
+		t.Fatalf("order after close = %v, want term-1 gone only", got)
+	}
+}
+
+// TestDetachTabToNewWindow checks releasing a tab outside every window
+// moves it into a fresh window of its own (the new workspace holds
+// exactly the detached tab, its initial tab already removed).
+func TestDetachTabToNewWindow(t *testing.T) {
+	app, a := start(t, config.Default())
+	// The headless driver cannot open a real second window; stand in
+	// one that builds the workspace the same way (mount is sync).
+	a.openWindowFn = func(_ *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
+		content(a.ws.scope)
+		return &core.Window{}
+	}
+	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	app.Settle()
+	tab := a.ws.tabs.Get()[0]
+	if !a.detachTabToNewWindow(tab, a.ws) {
+		t.Fatal("detach refused")
+	}
+	app.Settle()
+	found := false
+	for _, ws := range a.workspaces {
+		if ws == a.ws {
+			continue
+		}
+		if tabs := ws.tabs.Get(); len(tabs) == 1 && tabs[0] == tab {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no detached workspace holds exactly the tab (workspaces=%d, source tabs=%v)", len(a.workspaces), tabOrder(app))
+	}
+	if got := tabOrder(app); !equalStrings(got, []string{"term-2"}) {
+		t.Fatalf("source order = %v, want only term-2 left", got)
+	}
+}

@@ -138,6 +138,12 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 		// forwards a bare Esc to the active terminal instead (and a
 		// search bar, when open, closes as it would have anyway).
 		cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, func() {
+			// A cross-window drag can be cancelled from any window: the
+			// session lives on the app, not on the source window.
+			if sess := a.dragSess; sess != nil {
+				sess.fromWS.endTabDrag(false)
+				return
+			}
 			if ws.dragArmed {
 				ws.endTabDrag(false)
 				return
@@ -167,10 +173,16 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 	})
 }
 
+// tabWindowOptions are the options every window after the main one
+// opens with, detached tabs included, so their chrome matches.
+func tabWindowOptions() core.WindowOptions {
+	return core.WindowOptions{Title: "xTTY", Width: 1100, Height: 720, Material: core.WindowMaterialMica, TitleBar: core.TitleBarHidden, TitleBarHeight: core.Points(TitleBarHeight)}
+}
+
 // newWindow opens another window, its own workspace of terminals.
 func (a *App) newWindow(cx *core.Scope) {
 	cfg := a.cfg.Get()
-	cx.OpenWindow(core.WindowOptions{Title: "xTTY", Width: 1100, Height: 720, Material: core.WindowMaterialMica, TitleBar: core.TitleBarHidden, TitleBarHeight: core.Points(TitleBarHeight)}, func(wx *core.Scope) core.Node {
+	cx.OpenWindow(tabWindowOptions(), func(wx *core.Scope) core.Node {
 		ws := a.NewWorkspace(wx, cfg)
 		return a.windowView(wx, ws)
 	})

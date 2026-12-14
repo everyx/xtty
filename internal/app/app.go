@@ -34,9 +34,12 @@ type App struct {
 	// signals that must survive any single window. init falls back to
 	// the first window's scope when it was never set (tests).
 	appScope *core.Scope
-	// dragSess/dragSeq are the cross-window tab-drag session (see drag.go).
+	// dragSess is the cross-window tab-drag session (see drag.go).
 	dragSess *tabDragSession
-	dragSeq  int
+	// openWindowFn opens a window for detach; nil uses the scope's
+	// OpenWindow. Tests substitute it (the headless driver has no
+	// second window to open).
+	openWindowFn func(fromWS *Workspace, content func(wx *core.Scope) core.Node) *core.Window
 	// workspaces is every live window's workspace, in creation order.
 	// Terminal callbacks resolve their owner through it at fire time,
 	// so a tab surviving its origin window keeps working.

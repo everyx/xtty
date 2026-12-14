@@ -170,6 +170,11 @@ func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
 	// also where it saves.
 	a.workspaces = append(a.workspaces, w)
 	cx.Cleanup(func() {
+		// A drag this window owned dies with it; never leave its
+		// session behind for other windows to complete stale.
+		if sess := a.dragSess; sess != nil && sess.fromWS == w {
+			a.clearDragSession(sess.tab)
+		}
 		a.saveBarWidth(w)
 		for i, x := range a.workspaces {
 			if x == w {
@@ -409,12 +414,13 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 		// The sidebar width drag is tracked here, at the root: the pointer
 		// may leave the thin handle mid-drag, but never the window.
 		OnMouseMove: func(ev core.MouseEvent) {
-			// A move with no button held while this window owns the drag
-			// means the release landed outside every window (Wayland
-			// routes it nowhere): heal the stale session instead of
-			// leaving the drag armed forever.
-			if w.dragArmed && ev.PressedButton == core.MouseButtonNone && w.app.dragSess != nil && w.app.dragSess.fromWS == w {
-				w.endTabDrag(false)
+			// A move with no button held while a drag session is alive
+			// means its release landed outside every window (Wayland
+			// routes it nowhere): heal the stale session in whichever
+			// window the pointer re-enters, instead of leaving it armed
+			// to hijack the next click as a drop.
+			if sess := w.app.dragSess; sess != nil && ev.PressedButton == core.MouseButtonNone {
+				sess.fromWS.endTabDrag(false)
 				return
 			}
 			if w.barDragging {
@@ -428,7 +434,11 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 		// session survives until a release completes it (or the
 		// no-button move above heals a release lost over the desktop).
 		OnMouseLeave: func(core.MouseEvent) {
-			if w.dragArmed && (w.app.dragSess == nil || w.app.dragSess.fromWS != w) {
+			// A same-window drag dies on leave; a cross-window session
+			// owned here survives (the pointer may be over another
+			// window now) until a release completes it or the heal
+			// above clears a lost one.
+			if w.dragArmed && w.app.dragSess == nil {
 				w.endTabDrag(false)
 			}
 		},
@@ -1129,7 +1139,7 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 				// under the held pointer and completes on release over
 				// the list gaps (rows complete from their own handler).
 				OnMouseMove: func(ev core.MouseEvent) {
-					if sess := w.app.dragSess; sess != nil && sess.fromWS != w && ev.PressedButton == core.MouseButtonLeft {
+					if sess := w.app.dragSess; sess != nil && sess.fromWS != w && !w.sliding.Get() && !w.barDragging && ev.PressedButton == core.MouseButtonLeft {
 						w.dragInSlot.Set(w.slotAtListY(ev.Position.Y))
 					}
 				},
@@ -1337,7 +1347,11 @@ func (w *Workspace) tabDragSlot(dy core.Points) int {
 // armed); false cancels back to the original order. A drag that became
 // active swallows the press that follows the release, so dropping a
 // tab does not also select it.
-func (w *Workspace) endTabDrag(commit bool) {
+// endTabDrag finishes the current drag. crossMoved says the tab left
+// this window cross-window: the focus hand-off already happened on
+// the far side, so neither the press suppression nor the refocus
+// below (both aimed at this window) may run.
+func (w *Workspace) endTabDrag(commit bool, crossMoved ...bool) {
 	if !w.dragArmed {
 		return
 	}
@@ -1350,7 +1364,8 @@ func (w *Workspace) endTabDrag(commit bool) {
 	w.app.clearDragSession(tab)
 	w.dragKey.Set("")
 	w.dragDY.Set(0)
-	if wasActive {
+	cross := len(crossMoved) > 0 && crossMoved[0]
+	if wasActive && !cross {
 		w.suppressPress = true
 		defer w.refocusActive()
 	}
@@ -1427,11 +1442,15 @@ func (w *Workspace) tabDragInIndicator(cx *core.Scope) core.Node {
 			slot := w.dragInSlot.Get()
 			top := core.Points(0)
 			if len(tabs) > 0 {
+				// A row with no layout yet has no slot to point at.
+				b, ok := w.tabBounds[tabs[min(slot, len(tabs)-1)].key]
+				if !ok {
+					return core.Style{Display: core.DisplayNone}
+				}
 				if slot < len(tabs) {
-					top = w.tabBounds[tabs[slot].key].Origin.Y - 3
+					top = b.Origin.Y - 3
 				} else {
-					last := w.tabBounds[tabs[len(tabs)-1].key]
-					top = last.Origin.Y + last.Size.Height + 1
+					top = b.Origin.Y + b.Size.Height + 1
 				}
 			}
 			if top < 0 {
@@ -1581,27 +1600,28 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 			if !w.dragArmed || w.dragTab != t {
 				return
 			}
+			if ev.Clicks == 0 {
+				// Focus was lost mid-drag: the release never really lands,
+				// so it must not complete a transfer either.
+				w.endTabDrag(false)
+				return
+			}
 			// Cross-window completion, source side (the release came back
 			// to the pressing window — X11's grab, or a target claim made
 			// over Wayland while this window still hears the release).
 			if sess := w.app.dragSess; sess != nil && sess.fromWS == w {
 				if toWS, slot := w.app.claimedTarget(); toWS != nil {
 					if w.app.moveTabTo(t, w, toWS, slot) {
-						w.endTabDrag(false)
+						w.endTabDrag(false, true)
 						return
 					}
 				}
-				if ev.Clicks >= 1 && w.pointerOutsideList() && len(w.tabs.Get()) > 1 {
+				if w.pointerOutsideList() && len(w.tabs.Get()) > 1 {
 					if w.app.detachTabToNewWindow(t, w) {
-						w.endTabDrag(false)
+						w.endTabDrag(false, true)
 						return
 					}
 				}
-			}
-			if ev.Clicks == 0 {
-				// Focus was lost mid-drag: the release never really lands.
-				w.endTabDrag(false)
-				return
 			}
 			// MouseUp is dispatched to the pressed view only, never to
 			// ancestors, so the drop completes here; the root's OnPressUp

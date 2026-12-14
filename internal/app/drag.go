@@ -12,14 +12,12 @@ import (
 type tabDragSession struct {
 	tab    *Tab
 	fromWS *Workspace
-	gen    int
 }
 
 // beginDragSession opens the cross-window session for a drag that just
 // activated in fromWS, clearing stale claims in other windows.
 func (a *App) beginDragSession(fromWS *Workspace, tab *Tab) {
-	a.dragSeq++
-	a.dragSess = &tabDragSession{tab: tab, fromWS: fromWS, gen: a.dragSeq}
+	a.dragSess = &tabDragSession{tab: tab, fromWS: fromWS}
 	for _, ws := range a.workspaces {
 		if ws != fromWS {
 			ws.dragInSlot.Set(-1)
@@ -28,12 +26,13 @@ func (a *App) beginDragSession(fromWS *Workspace, tab *Tab) {
 }
 
 // clearDragSession ends the session if it is still the one tab started
-// (a completion may already have replaced or cleared it), and drops
-// every window's hover claim.
+// (a completion may already have replaced it), dropping every window's
+// hover claim with it. Another session's claims are never swept.
 func (a *App) clearDragSession(tab *Tab) {
-	if a.dragSess != nil && a.dragSess.tab == tab {
-		a.dragSess = nil
+	if a.dragSess == nil || a.dragSess.tab != tab {
+		return
 	}
+	a.dragSess = nil
 	for _, ws := range a.workspaces {
 		if ws.dragInSlot.Get() != -1 {
 			ws.dragInSlot.Set(-1)
@@ -43,9 +42,20 @@ func (a *App) clearDragSession(tab *Tab) {
 
 // claimedTarget returns the workspace (other than the source) currently
 // claiming the drop, with its insertion slot, or nil. A claim is only
-// honoured while that workspace is still registered and undisposed.
+// honoured while that workspace is still registered and undisposed and
+// the session's tab is still in the source bar (a tab closed mid-drag
+// reads as no claim, never a transfer of a corpse).
 func (a *App) claimedTarget() (*Workspace, int) {
 	if a.dragSess == nil {
+		return nil, -1
+	}
+	found := false
+	for _, x := range a.dragSess.fromWS.tabs.Get() {
+		if x == a.dragSess.tab {
+			found = true
+		}
+	}
+	if !found {
 		return nil, -1
 	}
 	for _, ws := range a.workspaces {
@@ -143,7 +153,13 @@ func (a *App) detachTabToNewWindow(tab *Tab, fromWS *Workspace) bool {
 	}
 	cfg := a.cfg.Get()
 	var newWS *Workspace
-	win := fromWS.scope.OpenWindow(core.WindowOptions{Title: "xTTY", Width: 1100, Height: 720, Material: core.WindowMaterialMica}, func(wx *core.Scope) core.Node {
+	open := a.openWindowFn
+	if open == nil {
+		open = func(_ *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
+			return fromWS.scope.OpenWindow(tabWindowOptions(), content)
+		}
+	}
+	win := open(fromWS, func(wx *core.Scope) core.Node {
 		newWS = a.NewWorkspace(wx, cfg)
 		return a.windowView(wx, newWS)
 	})
@@ -152,6 +168,7 @@ func (a *App) detachTabToNewWindow(tab *Tab, fromWS *Workspace) bool {
 	}
 	initial := newWS.tabs.Get()[0]
 	if !a.moveTabTo(tab, fromWS, newWS, 0) {
+		win.Close()
 		return false
 	}
 	newWS.closeTabNow(newWS.scope, initial)
@@ -167,5 +184,5 @@ func (a *App) dropOntoWindow(sess *tabDragSession, toWS *Workspace, slot int) {
 	}
 	fromWS := sess.fromWS
 	a.moveTabTo(sess.tab, fromWS, toWS, slot)
-	fromWS.endTabDrag(false)
+	fromWS.endTabDrag(false, true)
 }
