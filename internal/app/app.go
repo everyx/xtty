@@ -34,8 +34,13 @@ type App struct {
 	// signals that must survive any single window. init falls back to
 	// the first window's scope when it was never set (tests).
 	appScope *core.Scope
-	// dragSess is the cross-window tab-drag session (see drag.go).
-	dragSess *tabDragSession
+	// tabDragKey/tabDragFromWS identify the in-flight tab drag (see
+	// drag.go); dragGrabDX/DY is the press point inside the dragged
+	// row, for the cross-window ghost's offset.
+	tabDragKey    string
+	tabDragFromWS *Workspace
+	dragGrabDX    core.Points
+	dragGrabDY    core.Points
 	// openWindowFn opens a window for detach; nil uses the app anchor
 	// scope's OpenWindow via openWindow. Tests substitute it (the
 	// headless driver has no second window to open).

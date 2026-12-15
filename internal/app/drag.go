@@ -5,70 +5,13 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// tabDragSession is the app-level half of a tab drag, alive from the
-// moment a same-window drag activates until any completion path clears
-// it. Each window tracks its own hover claim in its dragInSlot signal
-// instead of sharing this, so no cross-window signal reads are needed.
-type tabDragSession struct {
-	tab    *Tab
-	fromWS *Workspace
-}
-
-// beginDragSession opens the cross-window session for a drag that just
-// activated in fromWS, clearing stale claims in other windows.
-func (a *App) beginDragSession(fromWS *Workspace, tab *Tab) {
-	a.dragSess = &tabDragSession{tab: tab, fromWS: fromWS}
-	for _, ws := range a.workspaces {
-		if ws != fromWS {
-			ws.dragInSlot.Set(-1)
-		}
-	}
-}
-
-// clearDragSession ends the session if it is still the one tab started
-// (a completion may already have replaced it), dropping every window's
-// hover claim with it. Another session's claims are never swept.
-func (a *App) clearDragSession(tab *Tab) {
-	if a.dragSess == nil || a.dragSess.tab != tab {
-		return
-	}
-	a.dragSess = nil
-	for _, ws := range a.workspaces {
-		if ws.dragInSlot.Get() != -1 {
-			ws.dragInSlot.Set(-1)
-		}
-	}
-}
-
-// claimedTarget returns the workspace (other than the source) currently
-// claiming the drop, with its insertion slot, or nil. A claim is only
-// honoured while that workspace is still registered and undisposed and
-// the session's tab is still in the source bar (a tab closed mid-drag
-// reads as no claim, never a transfer of a corpse).
-func (a *App) claimedTarget() (*Workspace, int) {
-	if a.dragSess == nil {
-		return nil, -1
-	}
-	found := false
-	for _, x := range a.dragSess.fromWS.tabs.Get() {
-		if x == a.dragSess.tab {
-			found = true
-		}
-	}
-	if !found {
-		return nil, -1
-	}
-	for _, ws := range a.workspaces {
-		if ws == a.dragSess.fromWS || ws.scope.Disposed() {
-			continue
-		}
-		if slot := ws.dragInSlot.Get(); slot >= 0 {
-			return ws, slot
-		}
-	}
-	return nil, -1
-}
-
+// An in-flight tab drag is identified by the source window's own drag
+// fields; these app-level bits are the only cross-window state: which
+// tab is travelling (its key, as the protocol sees it) and where in
+// the row the press grabbed it, so target windows can draw the ghost
+// at the same offset. Set on press, cleared when the drag ends
+// (OnDragValueEnd, or the source window's disposal).
+// (tabDragKey/tabDragFromWS/dragGrabDX/dragGrabDY live on App.)
 // registered reports whether ws is still a live workspace.
 func (a *App) registered(ws *Workspace) bool {
 	if ws == nil || ws.scope.Disposed() {
@@ -88,12 +31,13 @@ func (a *App) registered(ws *Workspace) bool {
 // until the target Area mounts and rebinds it, and dock calls in that
 // gap must not act on the corpse). Terminal sessions need no rebinding:
 // their callbacks resolve the owner through the registry at fire time.
-// Moving a window's only tab out is refused.
+// Moving a window's only tab out empties and closes the source window
+// (Firefox semantics; see the close after the batch).
 func (a *App) moveTabTo(tab *Tab, fromWS, toWS *Workspace, idx int) bool {
 	if tab == nil || fromWS == nil || toWS == nil || fromWS == toWS {
 		return false
 	}
-	if !a.registered(toWS) || len(fromWS.tabs.Get()) < 2 {
+	if !a.registered(toWS) {
 		return false
 	}
 	src := fromWS.tabs.Get()
@@ -138,6 +82,12 @@ func (a *App) moveTabTo(tab *Tab, fromWS, toWS *Workspace, idx int) bool {
 		toWS.active.Set(tab.key)
 	})
 	toWS.focusPanel(tab, tab.activePanel.Get())
+	if len(fromWS.tabs.Get()) == 0 {
+		// The source window's last tab just left: the window goes
+		// with it (Firefox closes the emptied window), on its own
+		// scope — the caller's tree may be another window's.
+		fromWS.scope.CloseWindow()
+	}
 	return true
 }
 
@@ -148,7 +98,7 @@ func (a *App) moveTabTo(tab *Tab, fromWS, toWS *Workspace, idx int) bool {
 // would close it, and a failed OpenWindow aborts before the source is
 // touched.
 func (a *App) detachTabToNewWindow(tab *Tab, fromWS *Workspace) bool {
-	if tab == nil || fromWS == nil || len(fromWS.tabs.Get()) < 2 {
+	if tab == nil || fromWS == nil {
 		return false
 	}
 	cfg := a.cfg.Get()
@@ -173,20 +123,4 @@ func (a *App) detachTabToNewWindow(tab *Tab, fromWS *Workspace) bool {
 	}
 	newWS.closeTabNow(initial)
 	return true
-}
-
-// dropOntoWindow completes a cross-window drop into toWS at slot: the
-// tab moves, then the source drag state is torn down as a cancel (the
-// source's own endTabDrag would reorder instead, which must not run).
-func (a *App) dropOntoWindow(sess *tabDragSession, toWS *Workspace, slot int) {
-	if sess == nil || sess.tab == nil {
-		return
-	}
-	// Only the live session's drop lands; anything else is stale.
-	if a.dragSess != sess {
-		return
-	}
-	fromWS := sess.fromWS
-	a.moveTabTo(sess.tab, fromWS, toWS, slot)
-	fromWS.endTabDrag(false, true)
 }

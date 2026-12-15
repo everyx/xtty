@@ -146,14 +146,12 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 		// forwards a bare Esc to the active terminal instead (and a
 		// search bar, when open, closes as it would have anyway).
 		cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, func() {
-			// A cross-window drag can be cancelled from any window: the
-			// session lives on the app, not on the source window.
-			if sess := a.dragSess; sess != nil {
-				sess.fromWS.endTabDrag(false)
-				return
-			}
-			if ws.dragArmed {
-				ws.endTabDrag(false)
+			// A cross-window drag can be cancelled from any window: its
+			// identity lives on the app, not on the source window. The
+			// platform drag itself is cancelled by GTK; this only tears
+			// down the bookkeeping (idempotent with OnDragValueEnd).
+			if from := a.tabDragFromWS; from != nil {
+				from.finishTabDrag()
 				return
 			}
 			if ws.searchOpen.Get() {

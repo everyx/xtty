@@ -231,6 +231,24 @@ func tabItems(app *nsgotest.App) []*nsgotest.View {
 	return out
 }
 
+// TestTabRowOptsOutOfWindowDrag pins the tab row's WindowDragOff: the tab
+// list is WindowDragOn (its blank room is the window's drag handle), so a
+// row that loses this declaration lets a press on a tab move the window
+// and kills tab dragging. The move itself needs a real platform (headless
+// cannot exercise it); the declared prop is what can be asserted here.
+func TestTabRowOptsOutOfWindowDrag(t *testing.T) {
+	app, _ := start(t, config.Default())
+	items := tabItems(app)
+	if len(items) == 0 {
+		t.Fatal("no tab items")
+	}
+	for _, v := range items {
+		if v.Props.WindowDrag != core.WindowDragOff {
+			t.Errorf("tab row %s: WindowDrag = %v, want WindowDragOff", v.Props.TestID, v.Props.WindowDrag)
+		}
+	}
+}
+
 // TestOneGlobalTabBar checks the window has a single tab bar with one item
 // per tab, which a split does not repeat.
 func TestOneGlobalTabBar(t *testing.T) {
@@ -1547,40 +1565,6 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-// TestTabDragReorders checks dragging a tab down past its neighbour
-// reorders the bar, and the drop does not also select the dragged tab.
-func TestTabDragReorders(t *testing.T) {
-	app, a := start(t, config.Default())
-	threeTabs(t, app, a)
-	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
-		t.Fatalf("order before drag = %v", got)
-	}
-	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
-	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
-	app.MouseUpAt("id:tab-term-3", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
-	app.Settle()
-	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-1", "term-3"}) {
-		t.Fatalf("order after drag = %v, want term-1 swapped with term-2", got)
-	}
-	if got := a.ws.active.Get(); got != "term-3" {
-		t.Fatalf("active = %q, want term-3 (the drop must not select the dragged tab)", got)
-	}
-	// The release's press is swallowed exactly once: the next genuine
-	// press on the same tab selects it.
-	app.Press("id:tab-term-1")
-	app.Settle()
-	if got := a.ws.active.Get(); got != "term-3" {
-		t.Fatalf("active = %q after the swallowed press, want term-3", got)
-	}
-	app.Press("id:tab-term-1")
-	app.Settle()
-	if got := a.ws.active.Get(); got != "term-1" {
-		t.Fatalf("active = %q after the second press, want term-1", got)
-	}
-}
-
-// TestTabClickStillSelects checks a below-threshold press on a tab is a
-// click, not a drag: it selects without reordering.
 func TestTabClickStillSelects(t *testing.T) {
 	app, a := start(t, config.Default())
 	threeTabs(t, app, a)
@@ -1595,11 +1579,12 @@ func TestTabClickStillSelects(t *testing.T) {
 }
 
 // TestTabDragReleaseOutsideCancels checks releasing over the terminal
-// (outside the tab list) cancels the drag instead of dropping.
-// Escape cancellation takes the same endTabDrag(false) path through
-// the permanent KeyAlways binding in hookKeys; it is verified on a
-// real GTK backend, where the keymap — not the focused terminal —
-// sees the key first.
+// (outside the tab list) cancels rather than drops: in the canonical
+// model this is the platform drag ending with no drop (here: a press
+// that never crossed the platform threshold, so no protocol drag
+// ever started and the row's release just clears the snapshot).
+// Escape follows the same cleanup through OnDragValueEnd on a real
+// backend, where GTK cancels the drag natively.
 func TestTabDragReleaseOutsideCancels(t *testing.T) {
 	app, a := start(t, config.Default())
 	threeTabs(t, app, a)
@@ -1857,17 +1842,87 @@ func TestMoveTabToOtherWorkspace(t *testing.T) {
 	}
 }
 
-// TestMoveTabRefusesLastTab checks a window's only tab cannot be moved
-// out (the source would close under the drag).
-func TestMoveTabRefusesLastTab(t *testing.T) {
-	_, a := start(t, config.Default())
+// TestMoveLastTabEmptiesSourceWindow checks the Firefox semantics this
+// app follows: a window's last tab may move out, and the emptied source
+// window closes. The window close itself is a platform command (no-op
+// headless), so what can be asserted here is the move succeeding, the
+// source ending empty, and the tab landing in the target.
+func TestMoveLastTabEmptiesSourceWindow(t *testing.T) {
+	app, a := start(t, config.Default())
 	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
 	tab := a.ws.tabs.Get()[0]
-	if a.moveTabTo(tab, a.ws, ws2, 0) {
-		t.Fatal("moveTabTo accepted moving the only tab out")
+	if !a.moveTabTo(tab, a.ws, ws2, 0) {
+		t.Fatal("moveTabTo refused moving the only tab out")
 	}
-	if got := len(a.ws.tabs.Get()); got != 1 {
-		t.Fatalf("source tabs = %d after refused move, want 1", got)
+	app.Settle()
+	if got := len(a.ws.tabs.Get()); got != 0 {
+		t.Fatalf("source tabs = %d after move, want 0 (emptied)", got)
+	}
+	found := false
+	for _, x := range ws2.tabs.Get() {
+		if x == tab {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("last tab did not land in the target window")
+	}
+	if got := ws2.active.Get(); got != tab.key {
+		t.Fatalf("target active = %q after move, want the moved tab %q", got, tab.key)
+	}
+}
+
+// TestCrossWindowGhostFollowsAndClears pins the drag-ghost mechanism: a
+// protocol move over a target window positions its ghost, and ending
+// the session clears every window's ghost.
+func TestCrossWindowGhostFollowsAndClears(t *testing.T) {
+	app, a := start(t, config.Default())
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	tab := a.ws.tabs.Get()[0]
+	a.ws.snapshotDragStart(tab, core.MouseButtonEvent{Button: core.MouseButtonLeft, Clicks: 1, Position: core.Point{X: 20, Y: 10}, PagePosition: core.Point{X: 20, Y: 70}})
+	ws2.valueDragMoved(core.ValueDropEvent{Type: tabDragType, Data: []byte(tab.key), Position: core.Point{X: 30, Y: 44}})
+	app.Settle()
+	pos := ws2.dragGhostPos.Get()
+	if pos == nil || pos.X != 30 || pos.Y != 44 {
+		t.Fatalf("target ghost = %v, want (30,44)", pos)
+	}
+	if a.ws.dragGhostPos.Get() != nil {
+		t.Fatal("source window grew a ghost; only the hovered target shows one")
+	}
+	a.ws.finishTabDrag()
+	if ws2.dragGhostPos.Get() != nil {
+		t.Fatal("ghost survived session teardown")
+	}
+}
+
+// TestDetachOnlyTabToNewWindow checks detaching a window's only tab:
+// the new window opens, the tab lands there, and the source ends empty
+// (its close is a platform command, no-op headless like the move test).
+func TestDetachOnlyTabToNewWindow(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.openWindowFn = func(_ *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
+		content(a.ws.scope)
+		return &core.Window{}
+	}
+	tab := a.ws.tabs.Get()[0]
+	if !a.detachTabToNewWindow(tab, a.ws) {
+		t.Fatal("detach of the only tab refused")
+	}
+	app.Settle()
+	if got := len(a.ws.tabs.Get()); got != 0 {
+		t.Fatalf("source tabs = %d after detach, want 0", got)
+	}
+	found := false
+	for _, ws := range a.workspaces {
+		if ws == a.ws {
+			continue
+		}
+		if tabs := ws.tabs.Get(); len(tabs) == 1 && tabs[0] == tab {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("detached only-tab did not land alone in the new window")
 	}
 }
 
@@ -1879,20 +1934,30 @@ func TestCloseDraggedTabMidDrag(t *testing.T) {
 	threeTabs(t, app, a)
 	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
 	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
-	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
-	if !a.ws.dragActive || a.dragSess == nil {
-		t.Fatal("drag did not activate a session")
+	d := app.StartValueDrag("id:tab-term-1")
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 80})
+	app.Settle()
+	if a.ws.dragKey.Get() == "" || a.tabDragFromWS != a.ws {
+		t.Fatal("drag did not engage")
 	}
 	ws2.dragInSlot.Set(0) // a stale claim from the "other window"
+	ws2.dragGhostPos.Set(&core.Point{X: 20, Y: 40})
 	tab := a.ws.tabs.Get()[0]
 	a.ws.scope.Post(func() { a.ws.closeTabNow(tab) })
 	app.Settle()
-	if a.ws.dragArmed || a.ws.dragActive {
-		t.Fatal("drag still armed after its tab closed")
+	if a.ws.dragTab != nil {
+		t.Fatal("drag snapshot survived its tab closing")
 	}
-	if a.dragSess != nil {
-		t.Fatalf("drag session = %+v after tab close, want nil", a.dragSess)
+	if a.tabDragFromWS != nil || a.tabDragKey != "" {
+		t.Fatalf("app drag identity = %+v/%q after tab close, want cleared", a.tabDragFromWS, a.tabDragKey)
 	}
+	if got := ws2.dragGhostPos.Get(); got != nil {
+		t.Fatalf("other window ghost = %v after tab close, want nil", got)
+	}
+	// The in-flight platform drag then ends and drops nowhere: the
+	// payload resolves to nothing and nothing moves.
+	d.Cancel()
+	app.Settle()
 	if got := ws2.dragInSlot.Get(); got != -1 {
 		t.Fatalf("other window claim = %d after tab close, want -1", got)
 	}
@@ -1933,6 +1998,58 @@ func TestDetachTabToNewWindow(t *testing.T) {
 	}
 	if got := tabOrder(app); !equalStrings(got, []string{"term-2"}) {
 		t.Fatalf("source order = %v, want only term-2 left", got)
+	}
+}
+
+// TestClickThenDragOtherTab pins the plain-click snapshot lifecycle:
+// a click (press+release, no drag) must leave nothing behind, so a
+// later drag of a DIFFERENT tab uses its own geometry, not the clicked
+// tab's stale snapshot.
+func TestClickThenDragOtherTab(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	// Plain click on term-1: press snapshots, release must clear.
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.MouseUpAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.Settle()
+	if a.ws.dragTab != nil || a.tabDragFromWS != nil {
+		t.Fatalf("click left a snapshot behind: dragTab=%v fromWS=%v", a.ws.dragTab, a.tabDragFromWS)
+	}
+	// Now protocol-drag term-3 above term-2.
+	app.MouseDownAt("id:tab-term-3", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	d := app.StartValueDrag("id:tab-term-3")
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 58})
+	op := d.DropAt(nil, "id:tab-list", core.Point{X: 20, Y: 58})
+	app.Settle()
+	if op != core.DragMoved {
+		t.Fatalf("drop operation = %v, want moved", op)
+	}
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-3", "term-2"}) {
+		t.Fatalf("order = %v, want term-1,term-3,term-2 (drop slotted by term-3's own snapshot)", got)
+	}
+}
+
+// TestValueDragCancelClears checks the canonical cancellation path: a
+// protocol drag cancelled mid-flight (Escape at the platform level)
+// reports back through OnDragValueEnd and leaves no drag bookkeeping
+// behind, with the tab order untouched.
+func TestValueDragCancelClears(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	d := app.StartValueDrag("id:tab-term-1")
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 80})
+	app.Settle()
+	if a.ws.dragKey.Get() == "" {
+		t.Fatal("setup: source ghost did not engage on protocol move")
+	}
+	d.Cancel()
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after cancel = %v, want unchanged", got)
+	}
+	if a.ws.dragTab != nil || a.ws.dragKey.Get() != "" || a.tabDragFromWS != nil || a.tabDragKey != "" {
+		t.Fatalf("cancel left drag state: tab=%v key=%q fromWS=%v tabKey=%q", a.ws.dragTab, a.ws.dragKey.Get(), a.tabDragFromWS, a.tabDragKey)
 	}
 }
 
@@ -1983,7 +2100,6 @@ func TestValueDropSplitTabFirstPanelClosed(t *testing.T) {
 		t.Fatalf("panels after first exit = %v, want 1 surviving", tab.panels)
 	}
 	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
-	a.beginDragSession(a.ws, tab)
 	ws2.valueDropped(core.ValueDropEvent{Type: tabDragType, Data: []byte(tab.key), Position: core.Point{X: 20, Y: 80}})
 	app.Settle()
 	found := false
