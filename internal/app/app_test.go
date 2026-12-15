@@ -231,6 +231,24 @@ func tabItems(app *nsgotest.App) []*nsgotest.View {
 	return out
 }
 
+// TestTabRowOptsOutOfWindowDrag pins the tab row's WindowDragOff: the tab
+// list is WindowDragOn (its blank room is the window's drag handle), so a
+// row that loses this declaration lets a press on a tab move the window
+// and kills tab dragging. The move itself needs a real platform (headless
+// cannot exercise it); the declared prop is what can be asserted here.
+func TestTabRowOptsOutOfWindowDrag(t *testing.T) {
+	app, _ := start(t, config.Default())
+	items := tabItems(app)
+	if len(items) == 0 {
+		t.Fatal("no tab items")
+	}
+	for _, v := range items {
+		if v.Props.WindowDrag != core.WindowDragOff {
+			t.Errorf("tab row %s: WindowDrag = %v, want WindowDragOff", v.Props.TestID, v.Props.WindowDrag)
+		}
+	}
+}
+
 // TestOneGlobalTabBar checks the window has a single tab bar with one item
 // per tab, which a split does not repeat.
 func TestOneGlobalTabBar(t *testing.T) {
