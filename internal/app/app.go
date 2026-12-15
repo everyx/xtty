@@ -36,9 +36,9 @@ type App struct {
 	appScope *core.Scope
 	// dragSess is the cross-window tab-drag session (see drag.go).
 	dragSess *tabDragSession
-	// openWindowFn opens a window for detach; nil uses the scope's
-	// OpenWindow. Tests substitute it (the headless driver has no
-	// second window to open).
+	// openWindowFn opens a window for detach; nil uses the app anchor
+	// scope's OpenWindow via openWindow. Tests substitute it (the
+	// headless driver has no second window to open).
 	openWindowFn func(fromWS *Workspace, content func(wx *core.Scope) core.Node) *core.Window
 	// workspaces is every live window's workspace, in creation order.
 	// Terminal callbacks resolve their owner through it at fire time,

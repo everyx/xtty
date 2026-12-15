@@ -706,7 +706,7 @@ func (t *Tab) node(cx *core.Scope, w *Workspace, c config.Config) core.Node {
 			OnPanelRemove: func(key string) {
 				// A panel the dock dropped (a drag to nowhere, say): forget it,
 				// and close its tab when it was the last.
-				cx.Post(func() { w.panelGone(cx, t, key) })
+				cx.Post(func() { w.panelGone(t, key) })
 			},
 		}
 		if !split {

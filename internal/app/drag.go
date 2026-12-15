@@ -156,7 +156,7 @@ func (a *App) detachTabToNewWindow(tab *Tab, fromWS *Workspace) bool {
 	open := a.openWindowFn
 	if open == nil {
 		open = func(_ *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
-			return fromWS.scope.OpenWindow(tabWindowOptions(), content)
+			return a.openWindow(content)
 		}
 	}
 	win := open(fromWS, func(wx *core.Scope) core.Node {
@@ -171,7 +171,7 @@ func (a *App) detachTabToNewWindow(tab *Tab, fromWS *Workspace) bool {
 		win.Close()
 		return false
 	}
-	newWS.closeTabNow(newWS.scope, initial)
+	newWS.closeTabNow(initial)
 	return true
 }
 

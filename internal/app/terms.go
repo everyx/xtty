@@ -59,7 +59,7 @@ func (a *App) exited(key string, code int) {
 	default:
 		if ws != nil {
 			if t := ws.tabOfPanel(key); t != nil {
-				ws.closePanelNow(a.anchorScope(), t, key)
+				ws.closePanelNow(t, key)
 				return
 			}
 		}
