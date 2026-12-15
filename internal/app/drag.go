@@ -182,13 +182,10 @@ func (a *App) dropOntoWindow(sess *tabDragSession, toWS *Workspace, slot int) {
 	if sess == nil || sess.tab == nil {
 		return
 	}
-	// The live session must be this drag's (a stale drop for a previous
-	// drag must not land); a drop-constructed session (no live one)
-	// is adopted so cleanup below clears the right state.
-	if a.dragSess != nil && a.dragSess.tab != sess.tab {
+	// Only the live session's drop lands; anything else is stale.
+	if a.dragSess != sess {
 		return
 	}
-	a.dragSess = sess
 	fromWS := sess.fromWS
 	a.moveTabTo(sess.tab, fromWS, toWS, slot)
 	fromWS.endTabDrag(false, true)
