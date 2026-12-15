@@ -883,7 +883,7 @@ func TestClosingTabEndsItsShell(t *testing.T) {
 	if pid <= 0 {
 		t.Skip("the terminal reports no pid")
 	}
-	a.ws.scope.Post(func() { a.ws.closeTabNow(a.ws.scope, a.ws.activeTab()) })
+	a.ws.scope.Post(func() { a.ws.closeTabNow(a.ws.activeTab()) })
 	app.Settle()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -1885,7 +1885,7 @@ func TestCloseDraggedTabMidDrag(t *testing.T) {
 	}
 	ws2.dragInSlot.Set(0) // a stale claim from the "other window"
 	tab := a.ws.tabs.Get()[0]
-	a.ws.scope.Post(func() { a.ws.closeTabNow(a.ws.scope, tab) })
+	a.ws.scope.Post(func() { a.ws.closeTabNow(tab) })
 	app.Settle()
 	if a.ws.dragArmed || a.ws.dragActive {
 		t.Fatal("drag still armed after its tab closed")

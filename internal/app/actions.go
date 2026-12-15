@@ -127,19 +127,19 @@ func (a *App) requestCloseTab(cx *core.Scope, w *Workspace, t *Tab) {
 		return
 	}
 	if !a.cfgValue.Terminal.ConfirmClose || !w.tabRunning(t) {
-		w.closeTabNow(cx, t)
+		w.closeTabNow(t)
 		return
 	}
 	a.confirmClose(cx, func(ok bool) {
 		if ok {
-			w.closeTabNow(cx, t)
+			w.closeTabNow(t)
 		}
 	})
 }
 
 // closeTabNow removes t and closes its terminals; the window goes with its
 // last tab, as terminals do on Linux.
-func (w *Workspace) closeTabNow(cx *core.Scope, t *Tab) {
+func (w *Workspace) closeTabNow(t *Tab) {
 	// A tab closed mid-drag (Ctrl+Shift+W) must not leave its drag
 	// armed in this window or its session claiming ghost drops.
 	if w.dragTab == t {
@@ -166,7 +166,11 @@ func (w *Workspace) closeTabNow(cx *core.Scope, t *Tab) {
 	t.panels = map[string]dock.PanelOptions{}
 	t.count.Set(0)
 	if len(next) == 0 {
-		cx.CloseWindow()
+		// Close THIS workspace's window, whoever asked: CloseWindow
+		// acts on the caller's tree, so an anchor-scoped caller (the
+		// terminal-exit path) would otherwise close the main window
+		// and, on Linux, take the whole app with it.
+		w.scope.CloseWindow()
 		return
 	}
 	if w.active.Get() == t.key {
@@ -179,7 +183,7 @@ func (w *Workspace) closeTabNow(cx *core.Scope, t *Tab) {
 
 // closePanelNow takes panel key out of tab t: its terminal, its panel, and its
 // place in the split tree. The tab closes with its last panel.
-func (w *Workspace) closePanelNow(cx *core.Scope, t *Tab, key string) {
+func (w *Workspace) closePanelNow(t *Tab, key string) {
 	if _, ok := t.panels[key]; !ok {
 		return
 	}
@@ -193,7 +197,7 @@ func (w *Workspace) closePanelNow(cx *core.Scope, t *Tab, key string) {
 		return l
 	})
 	if len(t.panels) == 0 {
-		w.closeTabNow(cx, t)
+		w.closeTabNow(t)
 		return
 	}
 	if wasActive {
@@ -239,7 +243,7 @@ func (w *Workspace) focusHeir(t *Tab, parent string) string {
 
 // panelGone follows a panel the dock dropped from t: it forgets the panel,
 // and closes the tab when it was the last one.
-func (w *Workspace) panelGone(cx *core.Scope, t *Tab, key string) {
+func (w *Workspace) panelGone(t *Tab, key string) {
 	// A panel that now lives in another window (tab migrated) must not
 	// be discarded by the source area's diff: the registry owner wins.
 	if owner := w.app.wsOfPanel(key); owner != nil && owner != w {
@@ -257,7 +261,7 @@ func (w *Workspace) panelGone(cx *core.Scope, t *Tab, key string) {
 	w.app.discardPanel(key)
 	parent := t.detachPanel(key)
 	if len(t.panels) == 0 {
-		w.closeTabNow(cx, t)
+		w.closeTabNow(t)
 		return
 	}
 	if wasActive {
