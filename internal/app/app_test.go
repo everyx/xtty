@@ -1996,3 +1996,28 @@ func TestValueDropSplitTabFirstPanelClosed(t *testing.T) {
 		t.Fatal("split tab with closed first panel did not land in target window")
 	}
 }
+
+// TestTerminalLabelFollowsTitle checks the terminal input's
+// accessibility label tracks the tab title through LabelFunc (it was
+// frozen at the build-time string before LabelFunc existed upstream).
+func TestTerminalLabelFollowsTitle(t *testing.T) {
+	app, a := start(t, config.Default())
+	ts, ok := a.Terminal("term-1")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no first terminal")
+	}
+	ts.Term().Feed([]byte("\x1b]2;my project\a"))
+	label := func() string {
+		// The sink input inside the terminal view carries the label.
+		for _, v := range app.Query("role:textbox") {
+			if v.Props.Label != "" {
+				return v.Props.Label
+			}
+		}
+		return ""
+	}
+	app.WaitUntil(2*time.Second, func() bool { return label() == "my project" })
+	if got := label(); got != "my project" {
+		t.Fatalf("terminal label = %q, want my project", got)
+	}
+}

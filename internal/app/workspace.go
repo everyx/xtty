@@ -775,7 +775,7 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 	}
 	ref := t.refs[key]
 	termView := uiterminal.View{Terminal: ts.Term(), TestID: "terminal-" + key, AutoFocus: t.activePanel.Get() == key && w.active.Get() == t.key,
-		Ref: ref, Label: w.tabTitle(t),
+		Ref: ref, LabelFunc: func() string { return w.tabTitle(t) },
 		// A click gives a pane the keyboard without always making it the
 		// group's displayed tab: the focus itself says which pane is active,
 		// so the others dim.
