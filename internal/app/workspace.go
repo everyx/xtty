@@ -111,6 +111,11 @@ type Workspace struct {
 	dragFrom     int
 	dragBounds   map[string]core.Bounds
 	dragOthers   []*Tab
+	// dragGrabY/dragLeftList track the value-drag half: the grab point's
+	// list-local Y at activation, and whether the pointer has since
+	// left the source list (a cancelled drop out there detaches).
+	dragGrabY    core.Points
+	dragLeftList bool
 	// suppressPress swallows the next pointer press (set when a drag
 	// ends, consumed by the row's OnPress; keyboard presses exempt).
 	suppressPress bool
@@ -1132,7 +1137,21 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 				Direction: core.Column, Gap: 6, FlexGrow: 1, MinHeight: core.Pt(0)}
 		}, Children: []core.Node{
 			w.tabBarControls(cx),
-			core.View{TestID: "tab-list", Role: core.RoleTabList, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
+			core.View{TestID: "tab-list", Role: core.RoleTabList, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn,
+				DropValueTypes:   []string{tabDragType},
+				OnValueDragEnter: func(ev core.ValueDropEvent) { w.valueDragMoved(ev) },
+				OnValueDragMove:  func(ev core.ValueDropEvent) { w.valueDragMoved(ev) },
+				OnValueDragLeave: func(core.ValueDropEvent) {
+					if sess := w.app.dragSess; sess != nil {
+						if sess.fromWS == w {
+							w.dragLeftList = true
+						} else {
+							w.dragInSlot.Set(-1)
+						}
+					}
+				},
+				OnValueDrop: func(ev core.ValueDropEvent) { w.valueDropped(ev) },
+			},
 				OnLayout: func(b core.Bounds) { w.tabListSize = b.Size },
 				// Cross-window claim tracking: while another window's
 				// drag is in flight, this list claims the drop slot
@@ -1250,6 +1269,9 @@ func (w *Workspace) barResizeHandle() core.Node {
 // as a drag rather than a click.
 const tabDragThreshold core.Points = 6
 
+// tabDragType is the payload type of a cross-window tab drag.
+const tabDragType = "io.github.everyx.xtty.tab"
+
 // armTabDrag starts tracking a possible tab drag from a press on t's row.
 // Presses on the close button (rightmost 32pt), double clicks, and any
 // drag while the bar slides or holds fewer than two tabs never arm.
@@ -1303,6 +1325,8 @@ func (w *Workspace) tabDragMove(p core.Point) {
 			// The list's top edge in page points: the press point minus
 			// its offset inside the row, minus the row's offset in the list.
 			w.dragListTop = w.dragStartY - w.dragDownDY - w.dragBounds[w.dragTab.key].Origin.Y
+			w.dragGrabY = w.dragBounds[w.dragTab.key].Origin.Y + w.dragDownDY
+			w.dragLeftList = false
 			w.dragListLeft = w.dragLastX - w.dragDownDX - w.dragBounds[w.dragTab.key].Origin.X
 			others := make([]*Tab, 0, len(w.tabs.Get())-1)
 			for _, x := range w.tabs.Get() {
@@ -1377,37 +1401,9 @@ func (w *Workspace) endTabDrag(commit bool, crossMoved ...bool) {
 	if !commit || !wasActive || tab == nil {
 		return
 	}
-	tabs := w.tabs.Get()
-	idx := -1
-	for i, x := range tabs {
-		if x == tab {
-			idx = i
-		}
-	}
-	if idx < 0 {
-		return
-	}
-	slot := w.dragSlot.Get()
-	if slot < 0 {
-		slot = 0
-	}
-	if slot > len(tabs)-1 {
-		slot = len(tabs) - 1
-	}
 	// slot counts the other tabs before the insertion point, which is
 	// also the dragged tab's index once reinserted among them.
-	final := slot
-	if final == idx {
-		return
-	}
-	next := make([]*Tab, 0, len(tabs))
-	next = append(next, tabs[:idx]...)
-	next = append(next, tabs[idx+1:]...)
-	next = append(next, nil)
-	copy(next[final+1:], next[final:])
-	next[final] = tab
-	w.animateTabList()
-	w.tabs.Set(next)
+	w.reorderTab(tab, w.dragSlot.Get())
 }
 
 // slotAtListY is the insertion index among this window's tabs for a
@@ -1462,6 +1458,105 @@ func (w *Workspace) tabDragInIndicator(cx *core.Scope) core.Node {
 			return core.Style{Position: core.Absolute, Top: core.Pt(top), Left: core.Pt(0), Right: core.Pt(0), Height: core.Pt(2), Background: cx.Palette().Accent, CornerRadius: 1, ZIndex: 5, PointerEvents: core.PointerEventsNone}
 		}}
 	}}
+}
+
+// othersSlotAtListY converts a pointer Y in list coordinates to an
+// insertion index among the non-dragged tabs, using the activation
+// snapshot's centres.
+func (w *Workspace) othersSlotAtListY(y core.Points) int {
+	full := w.slotAtListY(y)
+	if w.dragFrom >= 0 && full > w.dragFrom {
+		full--
+	}
+	return full
+}
+
+// valueDragMoved tracks a protocol value drag over this window's tab
+// list: on the source it drives the ghost row and slot, elsewhere it
+// is this window's claim on the drop.
+func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
+	// The protocol drag can start before our raw 6pt activation (the
+	// platform threshold is smaller): adopt the armed tab as the
+	// session here so claims and drops have one to bind to.
+	if w.app.dragSess == nil && w.dragTab != nil {
+		w.app.beginDragSession(w, w.dragTab)
+	}
+	sess := w.app.dragSess
+	if sess == nil {
+		return
+	}
+	if sess.fromWS == w {
+		if !w.dragArmed || w.dragTab == nil {
+			return
+		}
+		w.dragDY.Set(ev.Position.Y - w.dragGrabY)
+		w.dragSlot.Set(w.othersSlotAtListY(ev.Position.Y))
+		w.dragLastY = w.dragListTop + ev.Position.Y
+		w.dragLastX = w.dragListLeft + ev.Position.X
+		return
+	}
+	if w.sliding.Get() || w.barDragging {
+		return
+	}
+	w.dragInSlot.Set(w.slotAtListY(ev.Position.Y))
+}
+
+// valueDropped completes a protocol value drop on this window's list.
+// The payload names the tab by its key (its first panel's key), which
+// is app-unique, so the drop is self-describing even if the app
+// session was already torn down by a racing path.
+func (w *Workspace) valueDropped(ev core.ValueDropEvent) {
+	key := string(ev.Data)
+	owner := w.app.wsOfPanel(key)
+	if owner == nil {
+		return
+	}
+	tab := owner.tabOfPanel(key)
+	if tab == nil {
+		return
+	}
+	if owner == w {
+		w.reorderTab(tab, w.othersSlotAtListY(ev.Position.Y))
+		w.endTabDrag(false, true)
+		return
+	}
+	sess := w.app.dragSess
+	if sess == nil || sess.tab != tab {
+		sess = &tabDragSession{tab: tab, fromWS: owner}
+	}
+	w.app.dropOntoWindow(sess, w, w.slotAtListY(ev.Position.Y))
+}
+
+// reorderTab moves tab to othersSlot (its index among the other tabs)
+// inside this window's bar, under the list animation.
+func (w *Workspace) reorderTab(tab *Tab, othersSlot int) {
+	tabs := w.tabs.Get()
+	idx := -1
+	for i, x := range tabs {
+		if x == tab {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	if othersSlot < 0 {
+		othersSlot = 0
+	}
+	if othersSlot > len(tabs)-1 {
+		othersSlot = len(tabs) - 1
+	}
+	if othersSlot == idx {
+		return
+	}
+	next := make([]*Tab, 0, len(tabs))
+	next = append(next, tabs[:idx]...)
+	next = append(next, tabs[idx+1:]...)
+	next = append(next, nil)
+	copy(next[othersSlot+1:], next[othersSlot:])
+	next[othersSlot] = tab
+	w.animateTabList()
+	w.tabs.Set(next)
 }
 
 // tabDragIndicator is the insertion line shown at the slot a dragged
@@ -1582,6 +1677,38 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 				StyleFunc: ui.Colored(uiColors.Background)}}}
 	}}
 	return core.View{TestID: "tab-" + t.key, Role: core.RoleTab, Label: t.key, Selected: selected, Tooltip: tip,
+		// Cross-window value drag: past the platform threshold the
+		// backend starts a protocol drag carrying this tab's key; the
+		// tab list (every window's) is the matching drop target. Below
+		// threshold the press stays a click / same-window raw drag.
+		Desktop: core.DesktopViewProps{
+			DragValue: func() core.DragValue {
+				if len(w.tabs.Get()) < 2 {
+					return core.DragValue{}
+				}
+				return core.DragValue{Type: tabDragType, Data: []byte(t.key)}
+			},
+			DragValueMove: true,
+			OnDragValueEnd: func(op core.DragOperation) {
+				if w.dragTab != t || !w.dragArmed {
+					return
+				}
+				if op == core.DragCancelled && w.dragLeftList {
+					// Dropped nowhere: detach into a new window when the
+					// source keeps another tab (the X11 grab path also
+					// lands here, via the raw release, without this).
+					if w.app.detachTabToNewWindow(t, w) {
+						w.endTabDrag(false, true)
+						return
+					}
+				}
+				if op == core.DragCancelled {
+					w.endTabDrag(false)
+				} else {
+					w.endTabDrag(false, true)
+				}
+			},
+		},
 		OnLayout: func(b core.Bounds) {
 			w.tabBounds[t.key] = b
 			rowWidth.Set(b.Size.Width)

@@ -1935,3 +1935,26 @@ func TestDetachTabToNewWindow(t *testing.T) {
 		t.Fatalf("source order = %v, want only term-2 left", got)
 	}
 }
+
+// TestValueDragReordersSameWindow checks a protocol value drag (the
+// cross-window mechanism) dropped back on its own list reorders it:
+// the payload names the tab, the list computes the slot from the drop
+// position, and the drop does not select the dragged tab.
+func TestValueDragReordersSameWindow(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	d := app.StartValueDrag("id:tab-term-1")
+	if v := d.Value(); v.Type != tabDragType || string(v.Data) != "term-1" {
+		t.Fatalf("drag value = %q %q, want %q term-1", v.Type, v.Data, tabDragType)
+	}
+	// Below term-2's centre (58), above term-3's (98): lands between them.
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 80})
+	op := d.DropAt(nil, "id:tab-list", core.Point{X: 20, Y: 80})
+	app.Settle()
+	if op != core.DragMoved {
+		t.Fatalf("drop operation = %v, want moved", op)
+	}
+	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-1", "term-3"}) {
+		t.Fatalf("order after value drag = %v, want term-1 swapped with term-2", got)
+	}
+}
