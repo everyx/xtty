@@ -841,7 +841,7 @@ func TestSplitPaneExitKeepsTheOther(t *testing.T) {
 	if _, ok := a.Terminal("term-2"); !ok {
 		t.Fatal("no second terminal")
 	}
-	a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, "term-2", 0) })
+	a.ws.scope.Post(func() { a.exited("term-2", 0) })
 	app.Settle()
 	if app.Exists("id:terminal-term-2") {
 		t.Fatal("the exited pane stayed")
@@ -1001,7 +1001,7 @@ func TestContextMenuSplitPaneExitClosesIt(t *testing.T) {
 	if _, ok := a.Terminal("term-2"); !ok {
 		t.Fatal("no second terminal")
 	}
-	a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, "term-2", 0) })
+	a.ws.scope.Post(func() { a.exited("term-2", 0) })
 	app.Settle()
 	if app.Exists("id:terminal-term-2") {
 		t.Fatal("the exited hover-created pane stayed")
@@ -1147,7 +1147,7 @@ func TestSplitCards(t *testing.T) {
 		t.Fatalf("the split cards have no gap: first %v, second %v", first, second)
 	}
 	shot(t, app, "split-cards")
-	a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, "term-2", 0) })
+	a.ws.scope.Post(func() { a.exited("term-2", 0) })
 	app.Settle()
 	term := app.Find("id:terminal-term-1").WindowFrame()
 	cards := app.Find("id:terminal-area").WindowFrame()
@@ -1250,7 +1250,7 @@ func TestSplitFocusReturnsToCreator(t *testing.T) {
 		t.Fatalf("active = %q, want term-3 after the second split", got)
 	}
 	exit := func(key string) {
-		a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, key, 0) })
+		a.ws.scope.Post(func() { a.exited(key, 0) })
 		app.Settle()
 	}
 	exit("term-3")
@@ -1274,7 +1274,7 @@ func TestSplitFocusClimbsPastExitedCreator(t *testing.T) {
 	}
 	tab := a.ws.activeTab()
 	exit := func(key string) {
-		a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, key, 0) })
+		a.ws.scope.Post(func() { a.exited(key, 0) })
 		app.Settle()
 	}
 	exit("term-2")
@@ -1299,7 +1299,7 @@ func TestSplitFocusFallbackWhenChainGone(t *testing.T) {
 	a.ws.scope.Post(func() { a.splitPaneAt(a.ws.scope, a.ws, tab, "term-1", core.PlaceRight) })
 	app.Settle()
 	exit := func(key string) {
-		a.ws.scope.Post(func() { a.exited(a.ws.scope, a.ws, key, 0) })
+		a.ws.scope.Post(func() { a.exited(key, 0) })
 		app.Settle()
 	}
 	exit("term-1")
@@ -1795,5 +1795,166 @@ func TestAltArrowsReachTheProgram(t *testing.T) {
 	app.Settle()
 	if got := tab.activePanel.Get(); got != "term-1" {
 		t.Fatalf("active = %q after Ctrl+Alt+Up, want term-1", got)
+	}
+}
+
+// TestWorkspaceRegistryResolvesPanels checks the app-level registry knows
+// the live workspace and resolves a panel to it (the lookup terminal
+// callbacks use at fire time, so a tab's exit lands in its current home
+// even after moving windows).
+func TestWorkspaceRegistryResolvesPanels(t *testing.T) {
+	app, a := start(t, config.Default())
+	_ = app
+	if len(a.workspaces) != 1 || a.workspaces[0] != a.ws {
+		t.Fatalf("workspaces = %v, want just the started one", a.workspaces)
+	}
+	if got := a.wsOfPanel("term-1"); got != a.ws {
+		t.Fatalf("wsOfPanel(term-1) = %v, want the started workspace", got)
+	}
+	if got := a.wsOfPanel("term-nope"); got != nil {
+		t.Fatalf("wsOfPanel(term-nope) = %v, want nil", got)
+	}
+	if a.anchorScope() == nil {
+		t.Fatal("anchor scope is nil after init")
+	}
+}
+
+// TestMoveTabToOtherWorkspace checks the cross-window transfer itself:
+// the tab object (and its sessions) move to the target workspace, active
+// follows it there, and a later panel exit lands in the new home via the
+// registry instead of being discarded against the dead source.
+func TestMoveTabToOtherWorkspace(t *testing.T) {
+	app, a := start(t, config.Default())
+	// Source holds two tabs so moving one out is allowed.
+	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	app.Settle()
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	tab := a.ws.tabs.Get()[0]
+	panel := tab.activePanel.Get()
+	if !a.moveTabTo(tab, a.ws, ws2, 1) {
+		t.Fatal("moveTabTo refused a legal transfer")
+	}
+	if got := len(a.ws.tabs.Get()); got != 1 {
+		t.Fatalf("source tabs = %d after move, want 1", got)
+	}
+	if got := ws2.tabs.Get(); len(got) != 2 || got[1] != tab {
+		t.Fatalf("target tabs = %v, want moved tab second", got)
+	}
+	if got := a.wsOfPanel(panel); got != ws2 {
+		t.Fatalf("wsOfPanel(%s) after move = %v, want target workspace", panel, got)
+	}
+	if got := ws2.active.Get(); got != tab.key {
+		t.Fatalf("target active = %q, want migrated %q", got, tab.key)
+	}
+	// The moved tab's only panel exits: with the default exit action it
+	// closes the migrated tab in its new workspace (not a discard).
+	a.exited(panel, 0)
+	app.Settle()
+	for _, x := range ws2.tabs.Get() {
+		if x == tab {
+			t.Fatal("migrated tab survived its only panel's exit")
+		}
+	}
+}
+
+// TestMoveTabRefusesLastTab checks a window's only tab cannot be moved
+// out (the source would close under the drag).
+func TestMoveTabRefusesLastTab(t *testing.T) {
+	_, a := start(t, config.Default())
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	tab := a.ws.tabs.Get()[0]
+	if a.moveTabTo(tab, a.ws, ws2, 0) {
+		t.Fatal("moveTabTo accepted moving the only tab out")
+	}
+	if got := len(a.ws.tabs.Get()); got != 1 {
+		t.Fatalf("source tabs = %d after refused move, want 1", got)
+	}
+}
+
+// TestCloseDraggedTabMidDrag checks closing the dragged tab (keyboard)
+// tears the drag down: no armed state, no live session, no claims left
+// in other windows for a later click to hijack.
+func TestCloseDraggedTabMidDrag(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
+	if !a.ws.dragActive || a.dragSess == nil {
+		t.Fatal("drag did not activate a session")
+	}
+	ws2.dragInSlot.Set(0) // a stale claim from the "other window"
+	tab := a.ws.tabs.Get()[0]
+	a.ws.scope.Post(func() { a.ws.closeTabNow(a.ws.scope, tab) })
+	app.Settle()
+	if a.ws.dragArmed || a.ws.dragActive {
+		t.Fatal("drag still armed after its tab closed")
+	}
+	if a.dragSess != nil {
+		t.Fatalf("drag session = %+v after tab close, want nil", a.dragSess)
+	}
+	if got := ws2.dragInSlot.Get(); got != -1 {
+		t.Fatalf("other window claim = %d after tab close, want -1", got)
+	}
+	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-3"}) {
+		t.Fatalf("order after close = %v, want term-1 gone only", got)
+	}
+}
+
+// TestDetachTabToNewWindow checks releasing a tab outside every window
+// moves it into a fresh window of its own (the new workspace holds
+// exactly the detached tab, its initial tab already removed).
+func TestDetachTabToNewWindow(t *testing.T) {
+	app, a := start(t, config.Default())
+	// The headless driver cannot open a real second window; stand in
+	// one that builds the workspace the same way (mount is sync).
+	a.openWindowFn = func(_ *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
+		content(a.ws.scope)
+		return &core.Window{}
+	}
+	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	app.Settle()
+	tab := a.ws.tabs.Get()[0]
+	if !a.detachTabToNewWindow(tab, a.ws) {
+		t.Fatal("detach refused")
+	}
+	app.Settle()
+	found := false
+	for _, ws := range a.workspaces {
+		if ws == a.ws {
+			continue
+		}
+		if tabs := ws.tabs.Get(); len(tabs) == 1 && tabs[0] == tab {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no detached workspace holds exactly the tab (workspaces=%d, source tabs=%v)", len(a.workspaces), tabOrder(app))
+	}
+	if got := tabOrder(app); !equalStrings(got, []string{"term-2"}) {
+		t.Fatalf("source order = %v, want only term-2 left", got)
+	}
+}
+
+// TestValueDragReordersSameWindow checks a protocol value drag (the
+// cross-window mechanism) dropped back on its own list reorders it:
+// the payload names the tab, the list computes the slot from the drop
+// position, and the drop does not select the dragged tab.
+func TestValueDragReordersSameWindow(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	d := app.StartValueDrag("id:tab-term-1")
+	if v := d.Value(); v.Type != tabDragType || string(v.Data) != "term-1" {
+		t.Fatalf("drag value = %q %q, want %q term-1", v.Type, v.Data, tabDragType)
+	}
+	// Below term-2's centre (58), above term-3's (98): lands between them.
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 80})
+	op := d.DropAt(nil, "id:tab-list", core.Point{X: 20, Y: 80})
+	app.Settle()
+	if op != core.DragMoved {
+		t.Fatalf("drop operation = %v, want moved", op)
+	}
+	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-1", "term-3"}) {
+		t.Fatalf("order after value drag = %v, want term-1 swapped with term-2", got)
 	}
 }

@@ -50,7 +50,7 @@ func (a *App) splitPaneAt(cx *core.Scope, w *Workspace, t *Tab, key string, plac
 		return
 	}
 	newKey := a.sessions.NewKey()
-	_, _ = a.NewTerminal(cx, w, newKey, a.cfgValue, w.panelDir(key))
+	_, _ = a.NewTerminal(newKey, a.cfgValue, w.panelDir(key))
 	t.panels[newKey] = dock.PanelOptions{}
 	t.parents[newKey] = key
 	t.refs[newKey] = &terminal.Ref{}
@@ -140,6 +140,11 @@ func (a *App) requestCloseTab(cx *core.Scope, w *Workspace, t *Tab) {
 // closeTabNow removes t and closes its terminals; the window goes with its
 // last tab, as terminals do on Linux.
 func (w *Workspace) closeTabNow(cx *core.Scope, t *Tab) {
+	// A tab closed mid-drag (Ctrl+Shift+W) must not leave its drag
+	// armed in this window or its session claiming ghost drops.
+	if w.dragTab == t {
+		w.endTabDrag(false)
+	}
 	tabs := w.tabs.Get()
 	idx := -1
 	for i, x := range tabs {
@@ -235,6 +240,11 @@ func (w *Workspace) focusHeir(t *Tab, parent string) string {
 // panelGone follows a panel the dock dropped from t: it forgets the panel,
 // and closes the tab when it was the last one.
 func (w *Workspace) panelGone(cx *core.Scope, t *Tab, key string) {
+	// A panel that now lives in another window (tab migrated) must not
+	// be discarded by the source area's diff: the registry owner wins.
+	if owner := w.app.wsOfPanel(key); owner != nil && owner != w {
+		return
+	}
 	if _, ok := t.panels[key]; !ok {
 		return
 	}

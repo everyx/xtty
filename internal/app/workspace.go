@@ -91,9 +91,11 @@ type Workspace struct {
 	// armed on pointer-down, active past the threshold. dragKey/dragDY/
 	// dragSlot are signals so the dragged row, its siblings and the
 	// insertion indicator re-render as the pointer moves.
-	tabBounds    map[string]core.Bounds
-	tabListSize  core.Size
-	dragKey      *core.Signal[string]
+	tabBounds   map[string]core.Bounds
+	tabListSize core.Size
+	dragKey     *core.Signal[string]
+	// dragInSlot is this window's claim in a cross-window drag (-1 = none).
+	dragInSlot   *core.Signal[int]
 	dragDY       *core.Signal[core.Points]
 	dragSlot     *core.Signal[int]
 	dragArmed    bool
@@ -109,6 +111,11 @@ type Workspace struct {
 	dragFrom     int
 	dragBounds   map[string]core.Bounds
 	dragOthers   []*Tab
+	// dragGrabY/dragLeftList track the value-drag half: the grab point's
+	// list-local Y at activation, and whether the pointer has since
+	// left the source list (a cancelled drop out there detaches).
+	dragGrabY    core.Points
+	dragLeftList bool
 	// suppressPress swallows the next pointer press (set when a drag
 	// ends, consumed by the row's OnPress; keyboard presses exempt).
 	suppressPress bool
@@ -160,10 +167,27 @@ func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
 		hudText:       core.NewSignal(cx, ""), hudAlpha: core.NewSignal(cx, float32(0)),
 		menuOpen: core.NewSignal(cx, ""), areaFrame: core.NewSignal(cx, core.Bounds{}),
 		tabBounds: map[string]core.Bounds{},
-		dragKey:   core.NewSignal(cx, ""), dragDY: core.NewSignal(cx, core.Points(0)), dragSlot: core.NewSignal(cx, 0), barWidthSig: core.NewSignal(cx, a.barWidthInit)}
-	// The persisted sidebar width follows the last window to close:
-	// save at disposal (Cleanup never fires for a cancel-able close).
-	cx.Cleanup(func() { a.saveBarWidth(w) })
+		dragKey:   core.NewSignal(cx, ""), dragDY: core.NewSignal(cx, core.Points(0)), dragSlot: core.NewSignal(cx, 0), dragInSlot: core.NewSignal(cx, -1), barWidthSig: core.NewSignal(cx, a.barWidthInit)}
+	// Register for app-level panel ownership (see wsOfPanel); Cleanup
+	// runs only at real disposal, so a close the user cancels (the
+	// confirm dialog) never unregisters a live workspace. The persisted
+	// sidebar width follows the last window to close, so disposal is
+	// also where it saves.
+	a.workspaces = append(a.workspaces, w)
+	cx.Cleanup(func() {
+		// A drag this window owned dies with it; never leave its
+		// session behind for other windows to complete stale.
+		if sess := a.dragSess; sess != nil && sess.fromWS == w {
+			a.clearDragSession(sess.tab)
+		}
+		a.saveBarWidth(w)
+		for i, x := range a.workspaces {
+			if x == w {
+				a.workspaces = append(a.workspaces[:i], a.workspaces[i+1:]...)
+				return
+			}
+		}
+	})
 	w.newTab(c, "")
 	// The window controls follow the folded title bar: hidden while the bar is
 	// hidden, shown with it on hover, and shown whenever the sidebar is open.
@@ -330,7 +354,7 @@ func (w *Workspace) newTab(c config.Config, dir string) *Tab {
 	t.layout = core.NewSignalFunc(w.scope, l, func(a, b dock.Layout) bool { return reflect.DeepEqual(a, b) })
 	// A terminal that fails to start keeps its panel, which shows the error
 	// with a restart button, rather than leaving a blank window.
-	_, _ = w.app.NewTerminal(w.scope, w, key, c, dir)
+	_, _ = w.app.NewTerminal(key, c, dir)
 	t.panels[key] = dock.PanelOptions{}
 	if len(w.tabs.Get()) > 0 {
 		w.animateTabList()
@@ -395,16 +419,31 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 		// The sidebar width drag is tracked here, at the root: the pointer
 		// may leave the thin handle mid-drag, but never the window.
 		OnMouseMove: func(ev core.MouseEvent) {
+			// A move with no button held while a drag session is alive
+			// means its release landed outside every window (Wayland
+			// routes it nowhere): heal the stale session in whichever
+			// window the pointer re-enters, instead of leaving it armed
+			// to hijack the next click as a drop.
+			if sess := w.app.dragSess; sess != nil && ev.PressedButton == core.MouseButtonNone {
+				sess.fromWS.endTabDrag(false)
+				return
+			}
 			if w.barDragging {
 				w.setBarWidth(w.barDragStart + (ev.PagePosition.X - w.barDragX))
 			}
 			w.tabDragMove(ev.PagePosition)
 		},
-		// Phase 1: leaving the window cancels the drag; the pointer is
-		// gone, and nothing outside can complete it (cross-window
-		// completion is a later phase's explicit semantics).
+		// Leaving the window cancels a same-window drag. With a
+		// cross-window session running from this window, leaving only
+		// means the pointer may be over another window now — the
+		// session survives until a release completes it (or the
+		// no-button move above heals a release lost over the desktop).
 		OnMouseLeave: func(core.MouseEvent) {
-			if w.dragArmed {
+			// A same-window drag dies on leave; a cross-window session
+			// owned here survives (the pointer may be over another
+			// window now) until a release completes it or the heal
+			// above clears a lost one.
+			if w.dragArmed && w.app.dragSess == nil {
 				w.endTabDrag(false)
 			}
 		},
@@ -852,7 +891,7 @@ func (w *Workspace) errorPanel(cx *core.Scope, key, msg string) core.Node {
 		core.Text{Content: msg, MaxLines: 8, Style: core.Style{FontSize: 13, MaxWidth: core.Pt(560)},
 			StyleFunc: func() core.Style { return core.Style{Color: mutedInk(cx)} }},
 		core.View{Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter}, Children: []core.Node{
-			button("restart-terminal", i18n.T(cx, i18n.Restart), func() { w.app.restartPanel(cx, w, key) }),
+			button("restart-terminal", i18n.T(cx, i18n.Restart), func() { w.app.restartPanel(key) }),
 		}},
 	}}
 }
@@ -1098,8 +1137,42 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 				Direction: core.Column, Gap: 6, FlexGrow: 1, MinHeight: core.Pt(0)}
 		}, Children: []core.Node{
 			w.tabBarControls(cx),
-			core.View{TestID: "tab-list", Role: core.RoleTabList, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
-				OnLayout: func(b core.Bounds) { w.tabListSize = b.Size }, Style: tabListStyle, Children: []core.Node{tabs, w.tabDragIndicator(cx)}},
+			core.View{TestID: "tab-list", Role: core.RoleTabList, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn,
+				DropValueTypes:   []string{tabDragType},
+				OnValueDragEnter: func(ev core.ValueDropEvent) { w.valueDragMoved(ev) },
+				OnValueDragMove:  func(ev core.ValueDropEvent) { w.valueDragMoved(ev) },
+				OnValueDragLeave: func(core.ValueDropEvent) {
+					if sess := w.app.dragSess; sess != nil {
+						if sess.fromWS == w {
+							w.dragLeftList = true
+						} else {
+							w.dragInSlot.Set(-1)
+						}
+					}
+				},
+				OnValueDrop: func(ev core.ValueDropEvent) { w.valueDropped(ev) },
+			},
+				OnLayout: func(b core.Bounds) { w.tabListSize = b.Size },
+				// Cross-window claim tracking: while another window's
+				// drag is in flight, this list claims the drop slot
+				// under the held pointer and completes on release over
+				// the list gaps (rows complete from their own handler).
+				OnMouseMove: func(ev core.MouseEvent) {
+					if sess := w.app.dragSess; sess != nil && sess.fromWS != w && !w.sliding.Get() && !w.barDragging && ev.PressedButton == core.MouseButtonLeft {
+						w.dragInSlot.Set(w.slotAtListY(ev.Position.Y))
+					}
+				},
+				OnMouseLeave: func(core.MouseEvent) {
+					if sess := w.app.dragSess; sess != nil && sess.fromWS != w {
+						w.dragInSlot.Set(-1)
+					}
+				},
+				OnMouseUp: func(ev core.MouseButtonEvent) {
+					if sess := w.app.dragSess; sess != nil && sess.fromWS != w && ev.Button == core.MouseButtonLeft && ev.Clicks >= 1 {
+						w.app.dropOntoWindow(sess, w, w.slotAtListY(ev.Position.Y))
+					}
+				},
+				Style: tabListStyle, Children: []core.Node{tabs, w.tabDragIndicator(cx), w.tabDragInIndicator(cx)}},
 			footer,
 		}},
 		w.barResizeHandle(),
@@ -1196,6 +1269,9 @@ func (w *Workspace) barResizeHandle() core.Node {
 // as a drag rather than a click.
 const tabDragThreshold core.Points = 6
 
+// tabDragType is the payload type of a cross-window tab drag.
+const tabDragType = "io.github.everyx.xtty.tab"
+
 // armTabDrag starts tracking a possible tab drag from a press on t's row.
 // Presses on the close button (rightmost 32pt), double clicks, and any
 // drag while the bar slides or holds fewer than two tabs never arm.
@@ -1241,6 +1317,7 @@ func (w *Workspace) tabDragMove(p core.Point) {
 		if dy < -tabDragThreshold || dy > tabDragThreshold {
 			w.dragActive = true
 			w.dragKey.Set(w.dragTab.key)
+			w.app.beginDragSession(w, w.dragTab)
 			w.dragBounds = make(map[string]core.Bounds, len(w.tabBounds))
 			for k, b := range w.tabBounds {
 				w.dragBounds[k] = b
@@ -1248,6 +1325,8 @@ func (w *Workspace) tabDragMove(p core.Point) {
 			// The list's top edge in page points: the press point minus
 			// its offset inside the row, minus the row's offset in the list.
 			w.dragListTop = w.dragStartY - w.dragDownDY - w.dragBounds[w.dragTab.key].Origin.Y
+			w.dragGrabY = w.dragBounds[w.dragTab.key].Origin.Y + w.dragDownDY
+			w.dragLeftList = false
 			w.dragListLeft = w.dragLastX - w.dragDownDX - w.dragBounds[w.dragTab.key].Origin.X
 			others := make([]*Tab, 0, len(w.tabs.Get())-1)
 			for _, x := range w.tabs.Get() {
@@ -1292,7 +1371,11 @@ func (w *Workspace) tabDragSlot(dy core.Points) int {
 // armed); false cancels back to the original order. A drag that became
 // active swallows the press that follows the release, so dropping a
 // tab does not also select it.
-func (w *Workspace) endTabDrag(commit bool) {
+// endTabDrag finishes the current drag. crossMoved says the tab left
+// this window cross-window: the focus hand-off already happened on
+// the far side, so neither the press suppression nor the refocus
+// below (both aimed at this window) may run.
+func (w *Workspace) endTabDrag(commit bool, crossMoved ...bool) {
 	if !w.dragArmed {
 		return
 	}
@@ -1302,21 +1385,151 @@ func (w *Workspace) endTabDrag(commit bool) {
 
 	tab := w.dragTab
 	w.dragTab = nil
+	w.app.clearDragSession(tab)
 	w.dragKey.Set("")
 	w.dragDY.Set(0)
-	if wasActive {
+	cross := len(crossMoved) > 0 && crossMoved[0]
+	if wasActive && !cross {
 		w.suppressPress = true
 		defer w.refocusActive()
 	}
 	// Releasing outside the tab list cancels rather than drops: the
 	// slot math is only meaningful over the list itself.
-	if commit && wasActive && (w.dragLastY < w.dragListTop || w.dragLastY > w.dragListTop+w.tabListSize.Height ||
-		w.dragLastX < w.dragListLeft || w.dragLastX > w.dragListLeft+w.tabListSize.Width+tabBarPadding) {
+	if commit && wasActive && w.pointerOutsideList() {
 		commit = false
 	}
 	if !commit || !wasActive || tab == nil {
 		return
 	}
+	// slot counts the other tabs before the insertion point, which is
+	// also the dragged tab's index once reinserted among them.
+	w.reorderTab(tab, w.dragSlot.Get())
+}
+
+// slotAtListY is the insertion index among this window's tabs for a
+// pointer at list-local Y: rows whose centre is above it count before it.
+func (w *Workspace) slotAtListY(y core.Points) int {
+	slot := 0
+	for _, t := range w.tabs.Get() {
+		b, ok := w.tabBounds[t.key]
+		if !ok {
+			continue
+		}
+		if b.Origin.Y+b.Size.Height/2 < y {
+			slot++
+		}
+	}
+	return slot
+}
+
+// pointerOutsideList reports whether the tracked pointer position is
+// outside this window's tab list (page points).
+func (w *Workspace) pointerOutsideList() bool {
+	return w.dragLastX < w.dragListLeft || w.dragLastX > w.dragListLeft+w.tabListSize.Width+tabBarPadding ||
+		w.dragLastY < w.dragListTop || w.dragLastY > w.dragListTop+w.tabListSize.Height
+}
+
+// tabDragInIndicator is the insertion line in a window that is claiming
+// a cross-window drop (dragInSlot >= 0).
+func (w *Workspace) tabDragInIndicator(cx *core.Scope) core.Node {
+	return core.Show{When: func() bool { return w.dragInSlot.Get() >= 0 }, Then: func(*core.Scope) core.Node {
+		return core.View{TestID: "tab-drag-in-indicator", StyleFunc: func() core.Style {
+			tabs := w.tabs.Get()
+			slot := w.dragInSlot.Get()
+			top := core.Points(0)
+			if len(tabs) > 0 {
+				// A row with no layout yet has no slot to point at.
+				b, ok := w.tabBounds[tabs[min(slot, len(tabs)-1)].key]
+				if !ok {
+					return core.Style{Display: core.DisplayNone}
+				}
+				if slot < len(tabs) {
+					top = b.Origin.Y - 3
+				} else {
+					top = b.Origin.Y + b.Size.Height + 1
+				}
+			}
+			if top < 0 {
+				top = 0
+			}
+			if max := w.tabListSize.Height - 2; max > 0 && top > max {
+				top = max
+			}
+			return core.Style{Position: core.Absolute, Top: core.Pt(top), Left: core.Pt(0), Right: core.Pt(0), Height: core.Pt(2), Background: cx.Palette().Accent, CornerRadius: 1, ZIndex: 5, PointerEvents: core.PointerEventsNone}
+		}}
+	}}
+}
+
+// othersSlotAtListY converts a pointer Y in list coordinates to an
+// insertion index among the non-dragged tabs, using the activation
+// snapshot's centres.
+func (w *Workspace) othersSlotAtListY(y core.Points) int {
+	full := w.slotAtListY(y)
+	if w.dragFrom >= 0 && full > w.dragFrom {
+		full--
+	}
+	return full
+}
+
+// valueDragMoved tracks a protocol value drag over this window's tab
+// list: on the source it drives the ghost row and slot, elsewhere it
+// is this window's claim on the drop.
+func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
+	// The protocol drag can start before our raw 6pt activation (the
+	// platform threshold is smaller): adopt the armed tab as the
+	// session here so claims and drops have one to bind to.
+	if w.app.dragSess == nil && w.dragTab != nil {
+		w.app.beginDragSession(w, w.dragTab)
+	}
+	sess := w.app.dragSess
+	if sess == nil {
+		return
+	}
+	if sess.fromWS == w {
+		if !w.dragArmed || w.dragTab == nil {
+			return
+		}
+		w.dragDY.Set(ev.Position.Y - w.dragGrabY)
+		w.dragSlot.Set(w.othersSlotAtListY(ev.Position.Y))
+		w.dragLastY = w.dragListTop + ev.Position.Y
+		w.dragLastX = w.dragListLeft + ev.Position.X
+		return
+	}
+	if w.sliding.Get() || w.barDragging {
+		return
+	}
+	w.dragInSlot.Set(w.slotAtListY(ev.Position.Y))
+}
+
+// valueDropped completes a protocol value drop on this window's list.
+// The payload names the tab by its key (its first panel's key), which
+// is app-unique, so the drop is self-describing even if the app
+// session was already torn down by a racing path.
+func (w *Workspace) valueDropped(ev core.ValueDropEvent) {
+	key := string(ev.Data)
+	owner := w.app.wsOfPanel(key)
+	if owner == nil {
+		return
+	}
+	tab := owner.tabOfPanel(key)
+	if tab == nil {
+		return
+	}
+	if owner == w {
+		w.reorderTab(tab, w.othersSlotAtListY(ev.Position.Y))
+		w.endTabDrag(false, true)
+		return
+	}
+	sess := w.app.dragSess
+	if sess == nil || sess.tab != tab {
+		sess = &tabDragSession{tab: tab, fromWS: owner}
+	}
+	w.app.dropOntoWindow(sess, w, w.slotAtListY(ev.Position.Y))
+}
+
+// reorderTab moves tab to othersSlot (its index among the other tabs)
+// inside this window's bar, under the list animation.
+func (w *Workspace) reorderTab(tab *Tab, othersSlot int) {
 	tabs := w.tabs.Get()
 	idx := -1
 	for i, x := range tabs {
@@ -1327,25 +1540,21 @@ func (w *Workspace) endTabDrag(commit bool) {
 	if idx < 0 {
 		return
 	}
-	slot := w.dragSlot.Get()
-	if slot < 0 {
-		slot = 0
+	if othersSlot < 0 {
+		othersSlot = 0
 	}
-	if slot > len(tabs)-1 {
-		slot = len(tabs) - 1
+	if othersSlot > len(tabs)-1 {
+		othersSlot = len(tabs) - 1
 	}
-	// slot counts the other tabs before the insertion point, which is
-	// also the dragged tab's index once reinserted among them.
-	final := slot
-	if final == idx {
+	if othersSlot == idx {
 		return
 	}
 	next := make([]*Tab, 0, len(tabs))
 	next = append(next, tabs[:idx]...)
 	next = append(next, tabs[idx+1:]...)
 	next = append(next, nil)
-	copy(next[final+1:], next[final:])
-	next[final] = tab
+	copy(next[othersSlot+1:], next[othersSlot:])
+	next[othersSlot] = tab
 	w.animateTabList()
 	w.tabs.Set(next)
 }
@@ -1468,19 +1677,78 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 				StyleFunc: ui.Colored(uiColors.Background)}}}
 	}}
 	return core.View{TestID: "tab-" + t.key, Role: core.RoleTab, Label: t.key, Selected: selected, Tooltip: tip,
+		// Cross-window value drag: past the platform threshold the
+		// backend starts a protocol drag carrying this tab's key; the
+		// tab list (every window's) is the matching drop target. Below
+		// threshold the press stays a click / same-window raw drag.
+		Desktop: core.DesktopViewProps{
+			DragValue: func() core.DragValue {
+				if len(w.tabs.Get()) < 2 {
+					return core.DragValue{}
+				}
+				return core.DragValue{Type: tabDragType, Data: []byte(t.key)}
+			},
+			DragValueMove: true,
+			OnDragValueEnd: func(op core.DragOperation) {
+				if w.dragTab != t || !w.dragArmed {
+					return
+				}
+				if op == core.DragCancelled && w.dragLeftList {
+					// Dropped nowhere: detach into a new window when the
+					// source keeps another tab (the X11 grab path also
+					// lands here, via the raw release, without this).
+					if w.app.detachTabToNewWindow(t, w) {
+						w.endTabDrag(false, true)
+						return
+					}
+				}
+				if op == core.DragCancelled {
+					w.endTabDrag(false)
+				} else {
+					w.endTabDrag(false, true)
+				}
+			},
+		},
 		OnLayout: func(b core.Bounds) {
 			w.tabBounds[t.key] = b
 			rowWidth.Set(b.Size.Width)
 		},
 		OnMouseDown: func(ev core.MouseButtonEvent) { w.armTabDrag(t, ev) },
 		OnMouseUp: func(ev core.MouseButtonEvent) {
+			// Cross-window completion, target side: the release landed
+			// on this window's row while another window owns the drag
+			// (Wayland routes the release to the window under the
+			// pointer). Complete the transfer here.
+			if sess := w.app.dragSess; sess != nil && sess.fromWS != w && w.dragTab == nil && ev.Button == core.MouseButtonLeft && ev.Clicks >= 1 {
+				listY := w.tabBounds[t.key].Origin.Y + ev.Position.Y
+				w.app.dropOntoWindow(sess, w, w.slotAtListY(listY))
+				return
+			}
 			if !w.dragArmed || w.dragTab != t {
 				return
 			}
 			if ev.Clicks == 0 {
-				// Focus was lost mid-drag: the release never really lands.
+				// Focus was lost mid-drag: the release never really lands,
+				// so it must not complete a transfer either.
 				w.endTabDrag(false)
 				return
+			}
+			// Cross-window completion, source side (the release came back
+			// to the pressing window — X11's grab, or a target claim made
+			// over Wayland while this window still hears the release).
+			if sess := w.app.dragSess; sess != nil && sess.fromWS == w {
+				if toWS, slot := w.app.claimedTarget(); toWS != nil {
+					if w.app.moveTabTo(t, w, toWS, slot) {
+						w.endTabDrag(false, true)
+						return
+					}
+				}
+				if w.pointerOutsideList() && len(w.tabs.Get()) > 1 {
+					if w.app.detachTabToNewWindow(t, w) {
+						w.endTabDrag(false, true)
+						return
+					}
+				}
 			}
 			// MouseUp is dispatched to the pressed view only, never to
 			// ancestors, so the drop completes here; the root's OnPressUp

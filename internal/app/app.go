@@ -29,8 +29,47 @@ type App struct {
 	// from the saved frame in init. Each workspace then holds its own
 	// signal: widths are per-window, never shared across windows.
 	barWidthInit core.Points
+	// appScope is the retained nsgo.Run scope (main.go), which outlives
+	// every window: terminal session callbacks post to it, and it owns
+	// signals that must survive any single window. init falls back to
+	// the first window's scope when it was never set (tests).
+	appScope *core.Scope
+	// dragSess is the cross-window tab-drag session (see drag.go).
+	dragSess *tabDragSession
+	// openWindowFn opens a window for detach; nil uses the scope's
+	// OpenWindow. Tests substitute it (the headless driver has no
+	// second window to open).
+	openWindowFn func(fromWS *Workspace, content func(wx *core.Scope) core.Node) *core.Window
+	// workspaces is every live window's workspace, in creation order.
+	// Terminal callbacks resolve their owner through it at fire time,
+	// so a tab surviving its origin window keeps working.
+	workspaces []*Workspace
 	// maximizedOnStart restores a maximized main window once it exists.
 	maximizedOnStart bool
+}
+
+// SetAppScope retains the nsgo.Run scope as the app anchor (see
+// appScope). main.go calls it before RestoreFrame.
+func (a *App) SetAppScope(cx *core.Scope) { a.appScope = cx }
+
+// anchorScope is the scope terminal sessions post to: appScope, or a.scope
+// before SetAppScope/init ran (tests).
+func (a *App) anchorScope() *core.Scope {
+	if a.appScope != nil {
+		return a.appScope
+	}
+	return a.scope
+}
+
+// wsOfPanel returns the live workspace owning panel key, or nil (the
+// panel exited while its tab was between workspaces or discarded).
+func (a *App) wsOfPanel(key string) *Workspace {
+	for _, ws := range a.workspaces {
+		if ws.tabOfPanel(key) != nil {
+			return ws
+		}
+	}
+	return nil
 }
 
 // New makes the app with the settings cfg holds.
