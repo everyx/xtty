@@ -1489,8 +1489,12 @@ func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
 		if !w.dragArmed || w.dragTab == nil {
 			return
 		}
+		w.dragLeftList = false
+		if !w.dragActive {
+			return
+		}
 		w.dragDY.Set(ev.Position.Y - w.dragGrabY)
-		w.dragSlot.Set(w.othersSlotAtListY(ev.Position.Y))
+		w.dragSlot.Set(w.tabDragSlot(ev.Position.Y - w.dragGrabY))
 		w.dragLastY = w.dragListTop + ev.Position.Y
 		w.dragLastX = w.dragListLeft + ev.Position.X
 		return
@@ -1506,23 +1510,19 @@ func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
 // is app-unique, so the drop is self-describing even if the app
 // session was already torn down by a racing path.
 func (w *Workspace) valueDropped(ev core.ValueDropEvent) {
-	key := string(ev.Data)
-	owner := w.app.wsOfPanel(key)
-	if owner == nil {
+	// Only a live session's drop lands: the payload alone (sequential
+	// keys a stale drag could resurrect) never moves a tab.
+	sess := w.app.dragSess
+	if sess == nil || string(ev.Data) != sess.tab.key {
 		return
 	}
-	tab := owner.tabOfPanel(key)
-	if tab == nil {
-		return
-	}
+	tab, owner := sess.tab, sess.fromWS
 	if owner == w {
 		w.reorderTab(tab, w.othersSlotAtListY(ev.Position.Y))
 		w.endTabDrag(false, true)
+		w.suppressPress = true
+		w.refocusActive()
 		return
-	}
-	sess := w.app.dragSess
-	if sess == nil || sess.tab != tab {
-		sess = &tabDragSession{tab: tab, fromWS: owner}
 	}
 	w.app.dropOntoWindow(sess, w, w.slotAtListY(ev.Position.Y))
 }
