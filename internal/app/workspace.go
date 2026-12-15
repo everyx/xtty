@@ -1466,26 +1466,15 @@ func (w *Workspace) tabDragInIndicator(cx *core.Scope) core.Node {
 	}}
 }
 
-// othersSlotAtListY converts a pointer Y in list coordinates to an
-// insertion index among the non-dragged tabs, using the activation
-// snapshot's centres.
-func (w *Workspace) othersSlotAtListY(y core.Points) int {
-	full := w.slotAtListY(y)
-	if w.dragFrom >= 0 && full > w.dragFrom {
-		full--
-	}
-	return full
-}
-
 // valueDragMoved tracks a protocol value drag over this window's tab
 // list: on the source it drives the ghost row and slot, elsewhere it
 // is this window's claim on the drop.
 func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
 	// The protocol drag can start before our raw 6pt activation (the
-	// platform threshold is smaller): adopt the armed tab as the
-	// session here so claims and drops have one to bind to.
-	if w.app.dragSess == nil && w.dragTab != nil {
-		w.app.beginDragSession(w, w.dragTab)
+	// platform threshold is smaller): activate here so the session and
+	// snapshot exist before the slot math below reads them.
+	if w.dragArmed && w.dragTab != nil && !w.dragActive {
+		w.activateTabDrag()
 	}
 	sess := w.app.dragSess
 	if sess == nil {
