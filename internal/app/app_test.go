@@ -1943,6 +1943,9 @@ func TestDetachTabToNewWindow(t *testing.T) {
 func TestValueDragReordersSameWindow(t *testing.T) {
 	app, a := start(t, config.Default())
 	threeTabs(t, app, a)
+	// The press arms the tab first, as on a real desktop; the protocol
+	// drag then starts from the row's DragValue.
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
 	d := app.StartValueDrag("id:tab-term-1")
 	if v := d.Value(); v.Type != tabDragType || string(v.Data) != "term-1" {
 		t.Fatalf("drag value = %q %q, want %q term-1", v.Type, v.Data, tabDragType)
@@ -1956,5 +1959,40 @@ func TestValueDragReordersSameWindow(t *testing.T) {
 	}
 	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-1", "term-3"}) {
 		t.Fatalf("order after value drag = %v, want term-1 swapped with term-2", got)
+	}
+	if got := a.ws.active.Get(); got != "term-3" {
+		t.Fatalf("active = %q after value drop, want term-3 (drop must not select)", got)
+	}
+}
+
+// TestValueDropSplitTabFirstPanelClosed checks a split tab whose first
+// panel has exited still drops cross-window by its tab key (the payload
+// names the tab, not a surviving panel).
+func TestValueDropSplitTabFirstPanelClosed(t *testing.T) {
+	app, a := start(t, config.Default())
+	// A second tab keeps the source window legal to move out of.
+	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	app.Settle()
+	tab := a.ws.tabs.Get()[0]
+	a.ws.scope.Post(func() { a.splitPaneAt(a.ws.scope, a.ws, tab, "term-1", core.PlaceBottom) })
+	app.Settle()
+	// Close the tab's first panel; the tab survives on its second panel.
+	a.exited("term-1", 0)
+	app.Settle()
+	if len(tab.panels) != 1 {
+		t.Fatalf("panels after first exit = %v, want 1 surviving", tab.panels)
+	}
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	a.beginDragSession(a.ws, tab)
+	ws2.valueDropped(core.ValueDropEvent{Type: tabDragType, Data: []byte(tab.key), Position: core.Point{X: 20, Y: 80}})
+	app.Settle()
+	found := false
+	for _, x := range ws2.tabs.Get() {
+		if x == tab {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("split tab with closed first panel did not land in target window")
 	}
 }

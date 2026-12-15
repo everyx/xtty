@@ -1286,6 +1286,7 @@ func (w *Workspace) armTabDrag(t *Tab, ev core.MouseButtonEvent) {
 		return
 	}
 	w.dragArmed = true
+	w.dragLeftList = false
 	w.dragActive = false
 	w.dragTab = t
 	w.dragStartY = ev.PagePosition.Y
@@ -1302,6 +1303,33 @@ func (w *Workspace) armTabDrag(t *Tab, ev core.MouseButtonEvent) {
 	}
 }
 
+// activateTabDrag snapshots row geometry and opens the cross-window
+// session. Called from raw-move threshold crossing or from the first
+// protocol value-move, whichever comes first (the platform's drag
+// threshold can beat ours).
+func (w *Workspace) activateTabDrag() {
+	w.dragActive = true
+	w.dragKey.Set(w.dragTab.key)
+	w.app.beginDragSession(w, w.dragTab)
+	w.dragBounds = make(map[string]core.Bounds, len(w.tabBounds))
+	for k, b := range w.tabBounds {
+		w.dragBounds[k] = b
+	}
+	// The list's top edge in page points: the press point minus its
+	// offset inside the row, minus the row's offset in the list.
+	w.dragListTop = w.dragStartY - w.dragDownDY - w.dragBounds[w.dragTab.key].Origin.Y
+	w.dragGrabY = w.dragBounds[w.dragTab.key].Origin.Y + w.dragDownDY
+	w.dragLeftList = false
+	w.dragListLeft = w.dragLastX - w.dragDownDX - w.dragBounds[w.dragTab.key].Origin.X
+	others := make([]*Tab, 0, len(w.tabs.Get())-1)
+	for _, x := range w.tabs.Get() {
+		if x != w.dragTab {
+			others = append(others, x)
+		}
+	}
+	w.dragOthers = others
+}
+
 // tabDragMove advances the drag to page Y. Past the threshold it
 // activates: snapshots row bounds, binds Escape, and from then on the
 // dragged row follows the pointer and the insertion slot tracks it.
@@ -1313,30 +1341,8 @@ func (w *Workspace) tabDragMove(p core.Point) {
 	w.dragLastX = p.X
 	w.dragLastY = y
 	dy := y - w.dragStartY
-	if !w.dragActive {
-		if dy < -tabDragThreshold || dy > tabDragThreshold {
-			w.dragActive = true
-			w.dragKey.Set(w.dragTab.key)
-			w.app.beginDragSession(w, w.dragTab)
-			w.dragBounds = make(map[string]core.Bounds, len(w.tabBounds))
-			for k, b := range w.tabBounds {
-				w.dragBounds[k] = b
-			}
-			// The list's top edge in page points: the press point minus
-			// its offset inside the row, minus the row's offset in the list.
-			w.dragListTop = w.dragStartY - w.dragDownDY - w.dragBounds[w.dragTab.key].Origin.Y
-			w.dragGrabY = w.dragBounds[w.dragTab.key].Origin.Y + w.dragDownDY
-			w.dragLeftList = false
-			w.dragListLeft = w.dragLastX - w.dragDownDX - w.dragBounds[w.dragTab.key].Origin.X
-			others := make([]*Tab, 0, len(w.tabs.Get())-1)
-			for _, x := range w.tabs.Get() {
-				if x != w.dragTab {
-					others = append(others, x)
-				}
-			}
-			w.dragOthers = others
-
-		}
+	if !w.dragActive && (dy < -tabDragThreshold || dy > tabDragThreshold) {
+		w.activateTabDrag()
 	}
 	if w.dragActive {
 		w.dragDY.Set(dy)
@@ -1460,26 +1466,15 @@ func (w *Workspace) tabDragInIndicator(cx *core.Scope) core.Node {
 	}}
 }
 
-// othersSlotAtListY converts a pointer Y in list coordinates to an
-// insertion index among the non-dragged tabs, using the activation
-// snapshot's centres.
-func (w *Workspace) othersSlotAtListY(y core.Points) int {
-	full := w.slotAtListY(y)
-	if w.dragFrom >= 0 && full > w.dragFrom {
-		full--
-	}
-	return full
-}
-
 // valueDragMoved tracks a protocol value drag over this window's tab
 // list: on the source it drives the ghost row and slot, elsewhere it
 // is this window's claim on the drop.
 func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
 	// The protocol drag can start before our raw 6pt activation (the
-	// platform threshold is smaller): adopt the armed tab as the
-	// session here so claims and drops have one to bind to.
-	if w.app.dragSess == nil && w.dragTab != nil {
-		w.app.beginDragSession(w, w.dragTab)
+	// platform threshold is smaller): activate here so the session and
+	// snapshot exist before the slot math below reads them.
+	if w.dragArmed && w.dragTab != nil && !w.dragActive {
+		w.activateTabDrag()
 	}
 	sess := w.app.dragSess
 	if sess == nil {
@@ -1489,8 +1484,12 @@ func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
 		if !w.dragArmed || w.dragTab == nil {
 			return
 		}
+		w.dragLeftList = false
+		if !w.dragActive {
+			w.activateTabDrag()
+		}
 		w.dragDY.Set(ev.Position.Y - w.dragGrabY)
-		w.dragSlot.Set(w.othersSlotAtListY(ev.Position.Y))
+		w.dragSlot.Set(w.tabDragSlot(ev.Position.Y - w.dragGrabY))
 		w.dragLastY = w.dragListTop + ev.Position.Y
 		w.dragLastX = w.dragListLeft + ev.Position.X
 		return
@@ -1502,27 +1501,25 @@ func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
 }
 
 // valueDropped completes a protocol value drop on this window's list.
-// The payload names the tab by its key (its first panel's key), which
-// is app-unique, so the drop is self-describing even if the app
-// session was already torn down by a racing path.
+// Only the live session's drop lands (see the guard inside): the
+// payload alone never moves a tab, and the session — not the payload
+// — names the tab being dropped.
 func (w *Workspace) valueDropped(ev core.ValueDropEvent) {
-	key := string(ev.Data)
-	owner := w.app.wsOfPanel(key)
-	if owner == nil {
-		return
-	}
-	tab := owner.tabOfPanel(key)
-	if tab == nil {
-		return
-	}
-	if owner == w {
-		w.reorderTab(tab, w.othersSlotAtListY(ev.Position.Y))
-		w.endTabDrag(false, true)
-		return
-	}
+	// Only a live session's drop lands: the payload alone (sequential
+	// keys a stale drag could resurrect) never moves a tab.
 	sess := w.app.dragSess
-	if sess == nil || sess.tab != tab {
-		sess = &tabDragSession{tab: tab, fromWS: owner}
+	if sess == nil || string(ev.Data) != sess.tab.key {
+		return
+	}
+	tab, owner := sess.tab, sess.fromWS
+	if owner == w {
+		// Same centre-crossing slot the ghost/indicator used, so the
+		// landing matches what the indicator promised.
+		w.reorderTab(tab, w.tabDragSlot(ev.Position.Y-w.dragGrabY))
+		w.endTabDrag(false, true)
+		w.suppressPress = true
+		w.refocusActive()
+		return
 	}
 	w.app.dropOntoWindow(sess, w, w.slotAtListY(ev.Position.Y))
 }
