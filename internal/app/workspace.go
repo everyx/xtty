@@ -1679,6 +1679,13 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 		// tab list (every window's) is the matching drop target. Below
 		// threshold the press stays a click / same-window raw drag.
 		Desktop: core.DesktopViewProps{
+			// A press on a tab row must never move the window: the
+			// workspace root is WindowDragOn, and without this opt-out
+			// the platform starts a window move on press, which wins
+			// the race against the drag threshold below and kills both
+			// same-window reorder and the cross-window value drag.
+			// (Arming a drag is gated separately in armTabDrag.)
+			WindowDrag: core.WindowDragOff,
 			DragValue: func() core.DragValue {
 				if len(w.tabs.Get()) < 2 {
 					return core.DragValue{}
