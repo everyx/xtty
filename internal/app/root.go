@@ -38,7 +38,12 @@ func (a *App) init(cx *core.Scope) {
 	// running instance as a reopen: open a fresh window, the way
 	// terminals do. Without a handler the platform only raises the
 	// main window, and the launch looks like it did nothing.
-	a.appScope.Run(func() { a.appScope.OnReopen(func() { a.newWindow(a.appScope) }) })
+	a.appScope.Run(func() { a.appScope.OnReopen(func() { a.newWindow() }) })
+	// The app ends when its last window closes — never when the main
+	// window does. Declared explicitly so a future framework default
+	// change cannot silently flip multi-window lifetime (and take
+	// every secondary window with it).
+	a.appScope.Run(func() { a.appScope.SetShutdownMode(core.ShutdownOnLastWindowClose) })
 	cx.Effect(func() { a.applyPresentation(cx) })
 	a.ws = a.NewWorkspace(cx, a.cfg.Get())
 }
@@ -131,7 +136,7 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 		bind("ctrl+shift+w", func() { a.requestCloseTab(cx, ws, ws.activeTab()) })
 		bind("ctrl+shift+e", func() { a.split(cx, ws, true) })
 		bind("ctrl+shift+d", func() { a.split(cx, ws, false) })
-		bind("ctrl+shift+n", func() { a.newWindow(cx) })
+		bind("ctrl+shift+n", func() { a.newWindow() })
 		bind("ctrl+shift+f", ws.toggleSearch)
 		// Escape cancels an active tab drag. The binding is permanent,
 		// so when nothing is dragging it must not swallow the key: it
@@ -179,10 +184,23 @@ func tabWindowOptions() core.WindowOptions {
 	return core.WindowOptions{Title: "xTTY", Width: 1100, Height: 720, Material: core.WindowMaterialMica, TitleBar: core.TitleBarHidden, TitleBarHeight: core.Points(TitleBarHeight)}
 }
 
+// openWindow opens a window under the app anchor scope, never under
+// a window's scope: OpenWindow adopts the new window's scope into the
+// caller's subtree, so a window opened from a window dies with that
+// window. Every creation path (shortcut, reopen, detached tab) goes
+// through here.
+func (a *App) openWindow(content func(wx *core.Scope) core.Node) *core.Window {
+	anchor := a.anchorScope()
+	if anchor == nil {
+		anchor = a.scope
+	}
+	return anchor.OpenWindow(tabWindowOptions(), content)
+}
+
 // newWindow opens another window, its own workspace of terminals.
-func (a *App) newWindow(cx *core.Scope) {
+func (a *App) newWindow() {
 	cfg := a.cfg.Get()
-	cx.OpenWindow(tabWindowOptions(), func(wx *core.Scope) core.Node {
+	a.openWindow(func(wx *core.Scope) core.Node {
 		ws := a.NewWorkspace(wx, cfg)
 		return a.windowView(wx, ws)
 	})

@@ -156,7 +156,10 @@ func (a *App) detachTabToNewWindow(tab *Tab, fromWS *Workspace) bool {
 	open := a.openWindowFn
 	if open == nil {
 		open = func(_ *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
-			return fromWS.scope.OpenWindow(tabWindowOptions(), content)
+			// Open from the app anchor, never from a window's scope:
+			// a window opened under a window scope is adopted into that
+			// window's subtree and dies with it (see openWindow).
+			return a.anchorScope().OpenWindow(tabWindowOptions(), content)
 		}
 	}
 	win := open(fromWS, func(wx *core.Scope) core.Node {
