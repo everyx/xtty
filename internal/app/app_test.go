@@ -1954,6 +1954,41 @@ func TestDetachTabToNewWindow(t *testing.T) {
 	}
 }
 
+// TestBlurMidDragCancelsWithoutReorder pins the Clicks==0 handoff
+// arbitration: when the backend synthesizes a click-less mouse-up
+// (window blur here; protocol drag-begin on a real desktop), the armed
+// drag activates speculatively but stays dragAwaitProtocol, so the
+// eventual physical release over the row cancels instead of committing
+// a reorder. The first protocol move would clear the flag and own the
+// completion (see TestValueDragReordersSameWindow).
+func TestBlurMidDragCancelsWithoutReorder(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.BlurWindow()
+	app.Settle()
+	if a.dragSess == nil {
+		t.Fatal("click-less up left no session; the protocol handoff would strand its drop")
+	}
+	if !a.ws.dragAwaitProtocol {
+		t.Fatal("click-less up did not mark the drag as awaiting the protocol")
+	}
+	// The commit being arbitrated is endTabDrag(true)'s reorder: with
+	// the slot forced past term-1, even a committing end must cancel.
+	// (BlurWindow already released the button, so no physical release
+	// arrives in this harness; endTabDrag is the arbitration point
+	// every release path funnels through.)
+	a.ws.dragSlot.Set(2)
+	a.ws.scope.Post(func() { a.ws.endTabDrag(true) })
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after blurred-drag release = %v, want unchanged (cancel, not reorder)", got)
+	}
+	if a.ws.dragArmed || a.ws.dragAwaitProtocol || a.dragSess != nil {
+		t.Fatalf("release left armed=%v await=%v sess=%v, want all cleaned up", a.ws.dragArmed, a.ws.dragAwaitProtocol, a.dragSess != nil)
+	}
+}
+
 // TestValueDragReordersSameWindow checks a protocol value drag (the
 // cross-window mechanism) dropped back on its own list reorders it:
 // the payload names the tab, the list computes the slot from the drop

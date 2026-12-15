@@ -95,22 +95,28 @@ type Workspace struct {
 	tabListSize core.Size
 	dragKey     *core.Signal[string]
 	// dragInSlot is this window's claim in a cross-window drag (-1 = none).
-	dragInSlot   *core.Signal[int]
-	dragDY       *core.Signal[core.Points]
-	dragSlot     *core.Signal[int]
-	dragArmed    bool
-	dragActive   bool
-	dragTab      *Tab
-	dragStartY   core.Points
-	dragDownDY   core.Points // pointer's offset inside the row at press time
-	dragDownDX   core.Points
-	dragLastX    core.Points
-	dragListTop  core.Points // tab list's top-left in page points, from the press
-	dragListLeft core.Points
-	dragLastY    core.Points
-	dragFrom     int
-	dragBounds   map[string]core.Bounds
-	dragOthers   []*Tab
+	dragInSlot *core.Signal[int]
+	dragDY     *core.Signal[core.Points]
+	dragSlot   *core.Signal[int]
+	dragArmed  bool
+	dragActive bool
+	// dragAwaitProtocol is set when a Clicks==0 mouse-up (the
+	// backend's focus-loss synthesis at protocol drag-begin) activated
+	// the session speculatively: the next protocol move clears it and
+	// owns completion; a physical release that lands first cancels in
+	// endTabDrag, because that up was genuine focus loss, not a handoff.
+	dragAwaitProtocol bool
+	dragTab           *Tab
+	dragStartY        core.Points
+	dragDownDY        core.Points // pointer's offset inside the row at press time
+	dragDownDX        core.Points
+	dragLastX         core.Points
+	dragListTop       core.Points // tab list's top-left in page points, from the press
+	dragListLeft      core.Points
+	dragLastY         core.Points
+	dragFrom          int
+	dragBounds        map[string]core.Bounds
+	dragOthers        []*Tab
 	// dragGrabY/dragLeftList track the value-drag half: the grab point's
 	// list-local Y at activation, and whether the pointer has since
 	// left the source list (a cancelled drop out there detaches).
@@ -442,7 +448,10 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 			// A same-window drag dies on leave; a cross-window session
 			// owned here survives (the pointer may be over another
 			// window now) until a release completes it or the heal
-			// above clears a lost one.
+			// above clears a lost one. A protocol drag that has begun
+			// already holds the session (the Clicks==0 handoff happens
+			// at prepare, before any leave can arrive), so an armed
+			// drag with no session here is a same-window drag leaving.
 			if w.dragArmed && w.app.dragSess == nil {
 				w.endTabDrag(false)
 			}
@@ -1288,6 +1297,7 @@ func (w *Workspace) armTabDrag(t *Tab, ev core.MouseButtonEvent) {
 	w.dragArmed = true
 	w.dragLeftList = false
 	w.dragActive = false
+	w.dragAwaitProtocol = false
 	w.dragTab = t
 	w.dragStartY = ev.PagePosition.Y
 	w.dragDownDY = ev.Position.Y
@@ -1385,6 +1395,10 @@ func (w *Workspace) endTabDrag(commit bool, crossMoved ...bool) {
 	if !w.dragArmed {
 		return
 	}
+	if w.dragAwaitProtocol {
+		commit = false
+		w.dragAwaitProtocol = false
+	}
 	w.dragArmed = false
 	wasActive := w.dragActive
 	w.dragActive = false
@@ -1470,6 +1484,12 @@ func (w *Workspace) tabDragInIndicator(cx *core.Scope) core.Node {
 // list: on the source it drives the ghost row and slot, elsewhere it
 // is this window's claim on the drop.
 func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
+	// Any protocol move proves the handoff landed; clear the SOURCE
+	// window's flag (this receiver is usually the target window,
+	// whose own flag was never set).
+	if sess := w.app.dragSess; sess != nil {
+		sess.fromWS.dragAwaitProtocol = false
+	}
 	// The protocol drag can start before our raw 6pt activation (the
 	// platform threshold is smaller): activate here so the session and
 	// snapshot exist before the slot math below reads them.
@@ -1733,9 +1753,19 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 				return
 			}
 			if ev.Clicks == 0 {
-				// Focus was lost mid-drag: the release never really lands,
-				// so it must not complete a transfer either.
-				w.endTabDrag(false)
+				// A click-less up is the backend handing the press over
+				// to the protocol value drag (focus lost to the drag
+				// source), not a release: killing the armed state here
+				// would strand the coming moves and drop with no
+				// session. Activate speculatively and let the first
+				// protocol move (or OnDragValueEnd) own completion; if
+				// no protocol move ever arrives it was genuine focus
+				// loss, and dragAwaitProtocol turns the eventual
+				// release into a cancel.
+				if w.app.dragSess == nil {
+					w.activateTabDrag()
+					w.dragAwaitProtocol = true
+				}
 				return
 			}
 			// Cross-window completion, source side (the release came back
