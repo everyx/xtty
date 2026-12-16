@@ -1435,6 +1435,13 @@ func (w *Workspace) pointerOutsideList() bool {
 		w.dragLastY < w.dragListTop || w.dragLastY > w.dragListTop+w.tabListSize.Height
 }
 
+// pointerInTab reports whether p (tab-local points) is still over t's row.
+// Mouse-up goes to the pressed view even if the pointer moved off it.
+func (w *Workspace) pointerInTab(t *Tab, p core.Point) bool {
+	b, ok := w.tabBounds[t.key]
+	return ok && p.X >= 0 && p.X <= b.Size.Width && p.Y >= 0 && p.Y <= b.Size.Height
+}
+
 // tabDragInIndicator is the insertion line in a window that is claiming
 // a cross-window drop (dragInSlot >= 0).
 func (w *Workspace) tabDragInIndicator(cx *core.Scope) core.Node {
@@ -1712,11 +1719,21 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 		},
 		OnMouseDown: func(ev core.MouseButtonEvent) { w.armTabDrag(t, ev) },
 		OnMouseUp: func(ev core.MouseButtonEvent) {
+			// A synthetic release on focus loss has Clicks 0: it is never a click.
+			clicked := ev.Clicks > 0
+			// Middle click closes the tab on release, as tab bars do, but only
+			// while the pointer is still on the row it pressed.
+			if ev.Button == core.MouseButtonMiddle {
+				if clicked && w.pointerInTab(t, ev.Position) {
+					w.app.requestCloseTab(cx, w, t)
+				}
+				return
+			}
 			// Cross-window completion, target side: the release landed
 			// on this window's row while another window owns the drag
 			// (Wayland routes the release to the window under the
 			// pointer). Complete the transfer here.
-			if sess := w.app.dragSess; sess != nil && sess.fromWS != w && w.dragTab == nil && ev.Button == core.MouseButtonLeft && ev.Clicks >= 1 {
+			if sess := w.app.dragSess; sess != nil && sess.fromWS != w && w.dragTab == nil && ev.Button == core.MouseButtonLeft && clicked {
 				listY := w.tabBounds[t.key].Origin.Y + ev.Position.Y
 				w.app.dropOntoWindow(sess, w, w.slotAtListY(listY))
 				return
@@ -1724,7 +1741,7 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 			if !w.dragArmed || w.dragTab != t {
 				return
 			}
-			if ev.Clicks == 0 {
+			if !clicked {
 				// Focus was lost mid-drag: the release never really lands,
 				// so it must not complete a transfer either.
 				w.endTabDrag(false)
