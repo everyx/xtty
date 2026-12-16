@@ -1594,6 +1594,65 @@ func TestTabClickStillSelects(t *testing.T) {
 	}
 }
 
+// TestTabMiddleClickCloses checks middle-clicking a tab closes it without
+// selecting it, and a focus-loss synthetic release (Clicks 0) does not.
+func TestTabMiddleClickCloses(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+
+	// Confirm_close already covers running programs, so a middle click on
+	// one asks first instead of closing it directly.
+	for _, key := range []string{"term-1", "term-2", "term-3"} {
+		if ts, ok := a.Terminal(key); ok {
+			ts.SetAtPrompt(false)
+		}
+	}
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonMiddle)
+	app.MouseUpAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonMiddle)
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after middle-clicking a running tab = %v, want unchanged", got)
+	}
+
+	for _, key := range []string{"term-1", "term-2", "term-3"} {
+		if ts, ok := a.Terminal(key); ok {
+			ts.SetAtPrompt(true)
+		}
+	}
+
+	// A middle press followed by focus loss synthesizes a release with
+	// Clicks 0; it is not a click and must leave the tab alone.
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonMiddle)
+	app.BlurWindow()
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after focus loss = %v, want unchanged", got)
+	}
+
+	// Moving off the row before release cancels the click, as it does
+	// for a left-button tab drag.
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonMiddle)
+	app.MouseUpAt("id:terminal-area", core.Point{X: 300, Y: 500}, core.MouseButtonMiddle)
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after off-tab release = %v, want unchanged", got)
+	}
+
+	// Middle-clicking a background tab closes it without making it active.
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonMiddle)
+	app.MouseUpAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonMiddle)
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-3"}) {
+		t.Fatalf("order after middle click = %v, want term-1 closed", got)
+	}
+	if got := a.ws.active.Get(); got != "term-3" {
+		t.Fatalf("active = %q after middle click, want term-3", got)
+	}
+	if a.ws.dragArmed || a.ws.dragTab != nil {
+		t.Fatal("middle click armed a tab drag")
+	}
+}
+
 // TestTabDragReleaseOutsideCancels checks releasing over the terminal
 // (outside the tab list) cancels the drag instead of dropping.
 // Escape cancellation takes the same endTabDrag(false) path through
