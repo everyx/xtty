@@ -141,10 +141,8 @@ func (a *App) requestCloseTab(cx *core.Scope, w *Workspace, t *Tab) {
 // last tab, as terminals do on Linux.
 func (w *Workspace) closeTabNow(t *Tab) {
 	// A tab closed mid-drag (Ctrl+Shift+W) must not leave its drag
-	// armed in this window or its session claiming ghost drops.
-	if w.dragTab == t {
-		w.endTabDrag(false)
-	}
+	// session running or stale sibling geometry in the slot math.
+	w.forgetTabDrag(t)
 	tabs := w.tabs.Get()
 	idx := -1
 	for i, x := range tabs {
