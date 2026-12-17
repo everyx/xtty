@@ -55,6 +55,10 @@ github.com/nsgo-dev/nsgo v0.6.1-nightly.20261213.0.20261214114814-11a9b7392356 h
 github.com/nsgo-dev/nsgo v0.6.1-nightly.20261213.0.20261214114814-11a9b7392356/go.mod h1:uCp4FOic4pL4WG6UJPNVK72rF4CPQXceEvhC8m7fBrY=
 github.com/nsgo-dev/nsgo v0.6.1-nightly.20261213.0.20261215002244-bfab213cead9 h1:l9EQopNi4RAxjYQYO3+UkqJhKbNkjAlLQJdOndtbkD4=
 github.com/nsgo-dev/nsgo v0.6.1-nightly.20261213.0.20261215002244-bfab213cead9/go.mod h1:GQeiXjTPsaFQgaF7vIx87dJ0ZiMo9BqyQzcTAcYko0A=
+github.com/nsgo-dev/nsgo v0.6.1-nightly.20261216.0.20261217001756-f6917c64178c h1:2Qj2GmydOWEp+5cwF0WiRN34zuRdmoTGCe/EiPR99Mc=
+github.com/nsgo-dev/nsgo v0.6.1-nightly.20261216.0.20261217001756-f6917c64178c/go.mod h1:GQeiXjTPsaFQgaF7vIx87dJ0ZiMo9BqyQzcTAcYko0A=
+github.com/nsgo-dev/nsgo v0.7.1-nightly.20261217 h1:rngiZckF32D314K/sM3Gbl3xeIoxxTboKyl0pw7pQWg=
+github.com/nsgo-dev/nsgo v0.7.1-nightly.20261217/go.mod h1:GQeiXjTPsaFQgaF7vIx87dJ0ZiMo9BqyQzcTAcYko0A=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/segmentio/asm v1.2.1 h1:DTNbBqs57ioxAD4PrArqftgypG4/qNpXoJx8TVXxPR0=

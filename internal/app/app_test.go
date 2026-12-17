@@ -13,6 +13,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base/dock"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"xtty/internal/config"
@@ -27,7 +28,7 @@ func start(t *testing.T, cfg config.Config, opts ...nsgotest.Option) (*nsgotest.
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	a := New(cfg)
-	all := []nsgotest.Option{nsgotest.Size(1000, 700), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop})}
+	all := []nsgotest.Option{nsgotest.Size(1000, 700), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, CanStartDrag: true})}
 	all = append(all, opts...)
 	return nsgotest.Start(t, a.Root, all...), a
 }
@@ -47,7 +48,20 @@ func startPrepared(t *testing.T, cfg config.Config, prepare func(a *App, cx *cor
 			}
 		}
 		return a.windowView(cx, a.ws)
-	}, nsgotest.Size(1000, 700), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	}, nsgotest.Size(1000, 700), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, CanStartDrag: true}))
+	return app, a
+}
+
+// startWithWindows mounts the app as nsgo.Run does, with a Linux desktop
+// environment that opens real second windows for multi-window drag tests.
+func startWithWindows(t *testing.T, cfg config.Config) (*nsgotest.App, *App) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	a := New(cfg)
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		a.SetAppScope(cx)
+		cx.SetMainView(a.Root)
+	}, nsgotest.Size(1000, 700), nsgotest.Environment(core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop, CanStartDrag: true}))
 	return app, a
 }
 
@@ -1535,6 +1549,25 @@ func threeTabs(t *testing.T, app *nsgotest.App, a *App) {
 	}
 }
 
+// assertNoDragState checks the main window has no press snapshot, live
+// session, ghost row or insertion state left after a drag ends.
+func assertNoDragState(t *testing.T, a *App) {
+	t.Helper()
+	if a.ws.dragTab != nil || a.ws.dragActive || a.ws.dragSess != nil || a.ws.dragKey.Get() != "" {
+		t.Fatalf("drag state remains: tab=%v active=%v sess=%v key=%q", a.ws.dragTab, a.ws.dragActive, a.ws.dragSess, a.ws.dragKey.Get())
+	}
+}
+
+// workspaceOfTab returns the live workspace currently owning tab, or nil.
+func workspaceOfTab(a *App, tab *Tab) *Workspace {
+	for _, ws := range a.workspaces {
+		if ws.tab(tab.key) == tab {
+			return ws
+		}
+	}
+	return nil
+}
+
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -1547,8 +1580,9 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-// TestTabDragReorders checks dragging a tab down past its neighbour
-// reorders the bar, and the drop does not also select the dragged tab.
+// TestTabDragReorders checks dragging a tab past its neighbour starts the
+// desktop drag session past the threshold, reorders the bar through the
+// value-drop path, leaves the active tab alone, and clears all drag state.
 func TestTabDragReorders(t *testing.T) {
 	app, a := start(t, config.Default())
 	threeTabs(t, app, a)
@@ -1557,26 +1591,203 @@ func TestTabDragReorders(t *testing.T) {
 	}
 	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
 	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
-	app.MouseUpAt("id:tab-term-3", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	d := app.ValueDrag()
+	if d.Type() != tabDragType || string(d.Data()) != "term-1" || d.Actions() != core.DragActionMove {
+		t.Fatalf("drag metadata = %q %q %v, want %q term-1 move", d.Type(), d.Data(), d.Actions(), tabDragType)
+	}
+	// Below term-2's centre (58), above term-3's (98): lands between them.
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 80})
+	res := d.DropAt(nil, "id:tab-list", core.Point{X: 20, Y: 80})
 	app.Settle()
+	if res != (desktop.DragResult{Operation: desktop.DragMoved, Reason: desktop.DragEndCompleted}) {
+		t.Fatalf("drop result = %+v, want moved/completed", res)
+	}
 	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-1", "term-3"}) {
 		t.Fatalf("order after drag = %v, want term-1 swapped with term-2", got)
 	}
 	if got := a.ws.active.Get(); got != "term-3" {
 		t.Fatalf("active = %q, want term-3 (the drop must not select the dragged tab)", got)
 	}
-	// The release's press is swallowed exactly once: the next genuine
-	// press on the same tab selects it.
-	app.Press("id:tab-term-1")
-	app.Settle()
-	if got := a.ws.active.Get(); got != "term-3" {
-		t.Fatalf("active = %q after the swallowed press, want term-3", got)
-	}
+	assertNoDragState(t, a)
+	// A click after the drop selects normally (the desktop drag consumed
+	// the old press, so no synthetic press needs swallowing).
 	app.Press("id:tab-term-1")
 	app.Settle()
 	if got := a.ws.active.Get(); got != "term-1" {
-		t.Fatalf("active = %q after the second press, want term-1", got)
+		t.Fatalf("active = %q after click, want term-1", got)
 	}
+}
+
+// TestTabDragMovesToAnotherWindow drives a real two-window desktop drag:
+// moving over the target shows its mirror ghost and insertion slot, and
+// dropping moves the tab there while clearing source and target state.
+func TestTabDragMovesToAnotherWindow(t *testing.T) {
+	app, a := startWithWindows(t, config.Default())
+	threeTabs(t, app, a)
+	app.Post(func() { a.newWindow() })
+	app.Settle()
+	if len(a.workspaces) != 2 {
+		t.Fatalf("workspaces = %d after newWindow, want 2", len(a.workspaces))
+	}
+	srcTab := a.ws.tabs.Get()[0]
+	ws2 := a.workspaces[1]
+	target := app.Surface("index:1")
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
+	d := app.ValueDrag()
+	d.MoveToPoint(target, "id:tab-list", core.Point{X: 20, Y: 40})
+	app.Settle()
+	if ws2.dragGhost.Get() == nil || ws2.dragInSlot.Get() < 0 {
+		t.Fatalf("target hover state = ghost %v slot %d, want both set", ws2.dragGhost.Get(), ws2.dragInSlot.Get())
+	}
+	if a.ws.dragGhost.Get() != nil {
+		t.Fatal("source window showed a target ghost")
+	}
+	res := d.DropAt(target, "id:tab-list", core.Point{X: 20, Y: 40})
+	app.Settle()
+	if res != (desktop.DragResult{Operation: desktop.DragMoved, Reason: desktop.DragEndCompleted}) {
+		t.Fatalf("cross-window drop result = %+v, want moved/completed", res)
+	}
+	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-3"}) {
+		t.Fatalf("source order after move = %v, want term-2,term-3", got)
+	}
+	if workspaceOfTab(a, srcTab) != ws2 {
+		t.Fatal("dragged tab did not land in the target window")
+	}
+	if got := ws2.active.Get(); got != srcTab.key {
+		t.Fatalf("target active = %q, want %q", got, srcTab.key)
+	}
+	if ws2.dragGhost.Get() != nil || ws2.dragInSlot.Get() != -1 {
+		t.Fatalf("target hover survived drop: ghost=%v slot=%d", ws2.dragGhost.Get(), ws2.dragInSlot.Get())
+	}
+	assertNoDragState(t, a)
+}
+
+// TestTabDragLoneTabClosesSourceWindow drives moving a window's only tab
+// to another real window and checks the emptied source window is asked to
+// close.
+func TestTabDragLoneTabClosesSourceWindow(t *testing.T) {
+	app, a := startWithWindows(t, config.Default())
+	app.Post(func() { a.newWindow() })
+	app.Settle()
+	if len(a.workspaces) != 2 {
+		t.Fatalf("workspaces = %d after newWindow, want 2", len(a.workspaces))
+	}
+	srcSurface := app.Surface("index:0")
+	tab := a.ws.tabs.Get()[0]
+	target := app.Surface("index:1")
+	ws2 := a.workspaces[1]
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-1", core.Point{X: 30, Y: 18})
+	d := app.ValueDrag()
+	d.MoveToPoint(target, "id:tab-list", core.Point{X: 20, Y: 20})
+	res := d.DropAt(target, "id:tab-list", core.Point{X: 20, Y: 20})
+	app.Settle()
+	if res != (desktop.DragResult{Operation: desktop.DragMoved, Reason: desktop.DragEndCompleted}) {
+		t.Fatalf("drop result = %+v, want moved/completed", res)
+	}
+	if got := len(a.ws.tabs.Get()); got != 0 {
+		t.Fatalf("source tabs = %d after moving its only tab, want 0", got)
+	}
+	if got := workspaceOfTab(a, tab); got != ws2 {
+		t.Fatal("moved tab did not land in the target window")
+	}
+	closed := false
+	for _, req := range srcSurface.Window() {
+		if req.Action == nsgotest.WindowClose {
+			closed = true
+		}
+	}
+	if !closed {
+		t.Fatal("emptied source window was not asked to close")
+	}
+	assertNoDragState(t, a)
+}
+
+// TestTabDragThreshold checks a press starts the desktop drag only once it
+// moves past the threshold in any direction (horizontal counts too), and a
+// cancel ends the session without moving the tab.
+func TestTabDragThreshold(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-1", core.Point{X: 23, Y: 18})
+	if app.ActiveValueDrag() != nil {
+		t.Fatal("drag started below the threshold")
+	}
+	app.HoverAt("id:tab-term-1", core.Point{X: 30, Y: 18})
+	d := app.ValueDrag()
+	d.Cancel()
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after cancel = %v, want unchanged", got)
+	}
+	assertNoDragState(t, a)
+}
+
+// TestStaleDragEndIgnored checks an old drag session's OnEnd cannot clear
+// a newer drag on the same tab: the finish token must match.
+func TestStaleDragEndIgnored(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
+	app.ValueDrag()
+	w := a.ws
+	tab, token := w.dragTab, w.dragSeq
+	if tab == nil || token == 0 {
+		t.Fatal("setup: drag did not start")
+	}
+	w.finishTabDrag(tab, token+1, desktop.DragResult{Operation: desktop.DragCancelled, Reason: desktop.DragEndNoTarget})
+	if w.dragTab != tab || !w.dragActive || w.dragSeq != token {
+		t.Fatalf("stale OnEnd cleared current drag: tab=%v active=%v seq=%d want %d", w.dragTab, w.dragActive, w.dragSeq, token)
+	}
+	app.ValueDrag().Cancel()
+	app.Settle()
+	assertNoDragState(t, a)
+}
+
+// TestTabDragEscapeCancels checks the window's Escape binding cancels a
+// live drag session through the app-level teardown path without moving the
+// tab.
+func TestTabDragEscapeCancels(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	// With the search field focused, headless Escape reaches the window key
+	// binding (a focused terminal consumes it before the binding in tests).
+	app.Press("id:search-toggle")
+	app.Settle()
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
+	d := app.ValueDrag()
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 80})
+	app.Key("escape")
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after Escape = %v, want unchanged", got)
+	}
+	assertNoDragState(t, a)
+	if app.ActiveValueDrag() != nil {
+		t.Fatal("Escape left the desktop drag session active")
+	}
+	if !app.Exists("id:search-bar") {
+		t.Fatal("Escape closed the search bar before handling the drag")
+	}
+}
+
+// TestTabDragCloseZoneNoSnapshot checks a press on the close button area
+// never snapshots a drag (it is the close button's own press).
+func TestTabDragCloseZoneNoSnapshot(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 150, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
+	app.MouseUpAt("id:tab-term-3", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after close-zone press = %v, want unchanged", got)
+	}
+	assertNoDragState(t, a)
 }
 
 // TestTabClickStillSelects checks a below-threshold press on a tab is a
@@ -1648,42 +1859,47 @@ func TestTabMiddleClickCloses(t *testing.T) {
 	if got := a.ws.active.Get(); got != "term-3" {
 		t.Fatalf("active = %q after middle click, want term-3", got)
 	}
-	if a.ws.dragArmed || a.ws.dragTab != nil {
-		t.Fatal("middle click armed a tab drag")
+	if a.ws.dragTab != nil || a.ws.dragActive {
+		t.Fatal("middle click started a tab drag")
 	}
 }
 
-// TestTabDragReleaseOutsideCancels checks releasing over the terminal
-// (outside the tab list) cancels the drag instead of dropping.
-// Escape cancellation takes the same endTabDrag(false) path through
-// the permanent KeyAlways binding in hookKeys; it is verified on a
-// real GTK backend, where the keymap — not the focused terminal —
-// sees the key first.
-func TestTabDragReleaseOutsideCancels(t *testing.T) {
+// TestTabRowOptsOutOfWindowDrag pins the tab row's WindowDragOff: the tab
+// list is WindowDragOn (its blank room drags the window), so a row that
+// loses this declaration lets a press on a tab move the window and kills
+// tab dragging.
+func TestTabRowOptsOutOfWindowDrag(t *testing.T) {
+	app, _ := start(t, config.Default())
+	items := tabItems(app)
+	if len(items) == 0 {
+		t.Fatal("no tab items")
+	}
+	for _, v := range items {
+		if v.Props.WindowDrag != core.WindowDragOff {
+			t.Errorf("tab row %s: WindowDrag = %v, want WindowDragOff", v.Props.TestID, v.Props.WindowDrag)
+		}
+	}
+}
+
+// TestTabDragCancelKeepsOrder checks cancelling a live drag (for example
+// Escape at the platform level) clears every drag state without moving
+// the tab.
+func TestTabDragCancelKeepsOrder(t *testing.T) {
 	app, a := start(t, config.Default())
 	threeTabs(t, app, a)
 	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
 	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
-	app.HoverAt("id:terminal-area", core.Point{X: 300, Y: 500})
-	app.MouseUpAt("id:terminal-area", core.Point{X: 300, Y: 500}, core.MouseButtonLeft)
+	d := app.ValueDrag()
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 80})
+	res := d.Cancel()
 	app.Settle()
-	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
-		t.Fatalf("order after outside release = %v, want unchanged", got)
+	if res != (desktop.DragResult{Operation: desktop.DragCancelled, Reason: desktop.DragEndCancelled}) {
+		t.Fatalf("cancel result = %+v, want cancelled", res)
 	}
-}
-
-// TestTabDragCloseZoneNoArm checks a press on the close button area
-// never arms a drag (it is the close button's own press).
-func TestTabDragCloseZoneNoArm(t *testing.T) {
-	app, a := start(t, config.Default())
-	threeTabs(t, app, a)
-	app.MouseDownAt("id:tab-term-1", core.Point{X: 150, Y: 18}, core.MouseButtonLeft)
-	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
-	app.MouseUpAt("id:tab-term-3", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
-	app.Settle()
 	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
-		t.Fatalf("order after close-zone press = %v, want unchanged", got)
+		t.Fatalf("order after cancel = %v, want unchanged", got)
 	}
+	assertNoDragState(t, a)
 }
 
 // TestSaveBarWidthLastWriterWins checks the persisted sidebar width is
@@ -1916,22 +2132,37 @@ func TestMoveTabToOtherWorkspace(t *testing.T) {
 	}
 }
 
-// TestMoveTabRefusesLastTab checks a window's only tab cannot be moved
-// out (the source would close under the drag).
-func TestMoveTabRefusesLastTab(t *testing.T) {
-	_, a := start(t, config.Default())
+// TestMoveLastTabEmptiesSourceWindow checks the Firefox semantics this app
+// follows: a window's last tab may move out, and the emptied source window
+// closes. The window close itself is a platform command (no-op headless),
+// so the source ending empty and the tab landing in the target are asserted.
+func TestMoveLastTabEmptiesSourceWindow(t *testing.T) {
+	app, a := start(t, config.Default())
 	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
 	tab := a.ws.tabs.Get()[0]
-	if a.moveTabTo(tab, a.ws, ws2, 0) {
-		t.Fatal("moveTabTo accepted moving the only tab out")
+	if !a.moveTabTo(tab, a.ws, ws2, 0) {
+		t.Fatal("moveTabTo refused moving the only tab out")
 	}
-	if got := len(a.ws.tabs.Get()); got != 1 {
-		t.Fatalf("source tabs = %d after refused move, want 1", got)
+	app.Settle()
+	if got := len(a.ws.tabs.Get()); got != 0 {
+		t.Fatalf("source tabs = %d after move, want 0 (emptied)", got)
+	}
+	found := false
+	for _, x := range ws2.tabs.Get() {
+		if x == tab {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("last tab did not land in the target window")
+	}
+	if got := ws2.active.Get(); got != tab.key {
+		t.Fatalf("target active = %q after move, want %q", got, tab.key)
 	}
 }
 
 // TestCloseDraggedTabMidDrag checks closing the dragged tab (keyboard)
-// tears the drag down: no armed state, no live session, no claims left
+// tears the drag down: no snapshot/session, and no claims or ghosts left
 // in other windows for a later click to hijack.
 func TestCloseDraggedTabMidDrag(t *testing.T) {
 	app, a := start(t, config.Default())
@@ -1939,25 +2170,48 @@ func TestCloseDraggedTabMidDrag(t *testing.T) {
 	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
 	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
 	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
-	if !a.ws.dragActive || a.dragSess == nil {
+	if !a.ws.dragActive || a.ws.dragSess == nil {
 		t.Fatal("drag did not activate a session")
 	}
 	ws2.dragInSlot.Set(0) // a stale claim from the "other window"
 	tab := a.ws.tabs.Get()[0]
+	ws2.dragGhost.Set(&tabDragGhost{tab: tab, from: a.ws, pos: core.Point{X: 20, Y: 40}})
 	a.ws.scope.Post(func() { a.ws.closeTabNow(tab) })
 	app.Settle()
-	if a.ws.dragArmed || a.ws.dragActive {
-		t.Fatal("drag still armed after its tab closed")
-	}
-	if a.dragSess != nil {
-		t.Fatalf("drag session = %+v after tab close, want nil", a.dragSess)
+	if a.ws.dragTab != nil || a.ws.dragActive || a.ws.dragSess != nil {
+		t.Fatalf("drag state survived tab close: tab=%v active=%v sess=%v", a.ws.dragTab, a.ws.dragActive, a.ws.dragSess)
 	}
 	if got := ws2.dragInSlot.Get(); got != -1 {
 		t.Fatalf("other window claim = %d after tab close, want -1", got)
 	}
+	if got := ws2.dragGhost.Get(); got != nil {
+		t.Fatalf("other window ghost = %+v after tab close, want nil", got)
+	}
 	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-3"}) {
 		t.Fatalf("order after close = %v, want term-1 gone only", got)
 	}
+}
+
+// TestCloseSiblingTabMidDragForgetsGeometry checks closing a non-dragged
+// tab while another drag is live removes its bounds and sibling entry so
+// slot math cannot count a tab that no longer exists.
+func TestCloseSiblingTabMidDragForgetsGeometry(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
+	d := app.ValueDrag()
+	a.ws.scope.Post(func() { a.ws.closeTabNow(a.ws.tab("term-2")) })
+	app.Settle()
+	if _, ok := a.ws.dragBounds["term-2"]; ok {
+		t.Fatal("closed sibling stayed in dragBounds")
+	}
+	if len(a.ws.dragOthers) != 1 || a.ws.dragOthers[0].key != "term-3" {
+		t.Fatalf("dragOthers = %v, want only term-3", a.ws.dragOthers)
+	}
+	d.Cancel()
+	app.Settle()
+	assertNoDragState(t, a)
 }
 
 // TestDetachTabToNewWindow checks releasing a tab outside every window
@@ -1995,32 +2249,102 @@ func TestDetachTabToNewWindow(t *testing.T) {
 	}
 }
 
-// TestValueDragReordersSameWindow checks a protocol value drag (the
-// cross-window mechanism) dropped back on its own list reorders it:
-// the payload names the tab, the list computes the slot from the drop
-// position, and the drop does not select the dragged tab.
-func TestValueDragReordersSameWindow(t *testing.T) {
+// TestDetachOnlyTabToNewWindow checks detaching a window's only tab: the
+// new window opens, the tab lands there, and the source ends empty.
+func TestDetachOnlyTabToNewWindow(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.openWindowFn = func(_ *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
+		content(a.ws.scope)
+		return &core.Window{}
+	}
+	tab := a.ws.tabs.Get()[0]
+	if !a.detachTabToNewWindow(tab, a.ws) {
+		t.Fatal("detach of the only tab refused")
+	}
+	app.Settle()
+	if got := len(a.ws.tabs.Get()); got != 0 {
+		t.Fatalf("source tabs = %d after detach, want 0", got)
+	}
+	found := false
+	for _, ws := range a.workspaces {
+		if ws == a.ws {
+			continue
+		}
+		if tabs := ws.tabs.Get(); len(tabs) == 1 && tabs[0] == tab {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("detached only-tab did not land alone in the new window")
+	}
+}
+
+// TestTabDragDropOutsideDetaches checks a desktop drag released where no
+// tab-list accepted it (DragEndNoTarget) detaches the tab to a new window.
+func TestTabDragDropOutsideDetaches(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.openWindowFn = func(_ *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
+		content(a.ws.scope)
+		return &core.Window{}
+	}
+	threeTabs(t, app, a)
+	tab := a.ws.tabs.Get()[0]
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-3", core.Point{X: 20, Y: 18})
+	d := app.ValueDrag()
+	res := d.DropOutside()
+	app.Settle()
+	if res != (desktop.DragResult{Operation: desktop.DragCancelled, Reason: desktop.DragEndNoTarget}) {
+		t.Fatalf("drop outside result = %+v, want no-target", res)
+	}
+	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-3"}) {
+		t.Fatalf("source order after drop outside = %v, want term-1 detached", got)
+	}
+	if got := workspaceOfTab(a, tab); got == nil || got == a.ws {
+		t.Fatal("tab dropped outside did not move to a new window")
+	}
+}
+
+// TestExternalDropIgnored checks a payload-only drop from another process
+// (SessionID 0, no in-process Value) never moves or reorders a tab.
+func TestExternalDropIgnored(t *testing.T) {
 	app, a := start(t, config.Default())
 	threeTabs(t, app, a)
-	// The press arms the tab first, as on a real desktop; the protocol
-	// drag then starts from the row's DragValue.
-	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
-	d := app.StartValueDrag("id:tab-term-1")
-	if v := d.Value(); v.Type != tabDragType || string(v.Data) != "term-1" {
-		t.Fatalf("drag value = %q %q, want %q term-1", v.Type, v.Data, tabDragType)
-	}
-	// Below term-2's centre (58), above term-3's (98): lands between them.
-	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 80})
-	op := d.DropAt(nil, "id:tab-list", core.Point{X: 20, Y: 80})
+	before := a.ws.active.Get()
+	app.DropValue("id:tab-list", tabDragType, []byte("term-1"), core.DragActionMove)
 	app.Settle()
-	if op != core.DragMoved {
-		t.Fatalf("drop operation = %v, want moved", op)
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3"}) {
+		t.Fatalf("order after external drop = %v, want unchanged", got)
 	}
-	if got := tabOrder(app); !equalStrings(got, []string{"term-2", "term-1", "term-3"}) {
-		t.Fatalf("order after value drag = %v, want term-1 swapped with term-2", got)
+	if got := a.ws.active.Get(); got != before {
+		t.Fatalf("active after external drop = %q, want %q", got, before)
 	}
-	if got := a.ws.active.Get(); got != "term-3" {
-		t.Fatalf("active = %q after value drop, want term-3 (drop must not select)", got)
+	assertNoDragState(t, a)
+}
+
+// TestClickThenDragOtherTab pins the press snapshot lifecycle: a click
+// (press and release below threshold) must leave no snapshot behind, so
+// a later drag of a different tab uses that tab's own geometry.
+func TestClickThenDragOtherTab(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.MouseUpAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.Settle()
+	if a.ws.dragTab != nil {
+		t.Fatalf("click left a drag snapshot behind: %v", a.ws.dragTab)
+	}
+	app.MouseDownAt("id:tab-term-3", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-2", core.Point{X: 20, Y: 18})
+	d := app.ValueDrag()
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 58})
+	res := d.DropAt(nil, "id:tab-list", core.Point{X: 20, Y: 58})
+	app.Settle()
+	if res != (desktop.DragResult{Operation: desktop.DragMoved, Reason: desktop.DragEndCompleted}) {
+		t.Fatalf("drop result = %+v, want moved/completed", res)
+	}
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-3", "term-2"}) {
+		t.Fatalf("order = %v, want term-1,term-3,term-2", got)
 	}
 }
 
@@ -2028,8 +2352,8 @@ func TestValueDragReordersSameWindow(t *testing.T) {
 // panel has exited still drops cross-window by its tab key (the payload
 // names the tab, not a surviving panel).
 func TestValueDropSplitTabFirstPanelClosed(t *testing.T) {
-	app, a := start(t, config.Default())
-	// A second tab keeps the source window legal to move out of.
+	app, a := startWithWindows(t, config.Default())
+	// A second tab keeps the source window alive after the move.
 	a.ws.scope.Post(func() { a.newTab(a.ws) })
 	app.Settle()
 	tab := a.ws.tabs.Get()[0]
@@ -2041,17 +2365,20 @@ func TestValueDropSplitTabFirstPanelClosed(t *testing.T) {
 	if len(tab.panels) != 1 {
 		t.Fatalf("panels after first exit = %v, want 1 surviving", tab.panels)
 	}
-	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
-	a.beginDragSession(a.ws, tab)
-	ws2.valueDropped(core.ValueDropEvent{Type: tabDragType, Data: []byte(tab.key), Position: core.Point{X: 20, Y: 80}})
+	app.Post(func() { a.newWindow() })
 	app.Settle()
-	found := false
-	for _, x := range ws2.tabs.Get() {
-		if x == tab {
-			found = true
-		}
+	ws2 := a.workspaces[1]
+	target := app.Surface("index:1")
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-2", core.Point{X: 20, Y: 18})
+	d := app.ValueDrag()
+	d.MoveToPoint(target, "id:tab-list", core.Point{X: 20, Y: 20})
+	res := d.DropAt(target, "id:tab-list", core.Point{X: 20, Y: 20})
+	app.Settle()
+	if res != (desktop.DragResult{Operation: desktop.DragMoved, Reason: desktop.DragEndCompleted}) {
+		t.Fatalf("drop result = %+v, want moved/completed", res)
 	}
-	if !found {
+	if got := workspaceOfTab(a, tab); got != ws2 {
 		t.Fatal("split tab with closed first panel did not land in target window")
 	}
 }
