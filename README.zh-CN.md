@@ -55,6 +55,16 @@ go run .                  # 从源码直接构建运行
 
 应用图标是 `assets/Icon.svg`；NSGo 打包的是 PNG，所以脚本在 `nsgo dev` 或 `nsgo build` 前用 `rsvg-convert` 生成 `build/Icon.png`（已 gitignore）。Debian/Ubuntu 上先装 `librsvg2-bin`。
 
+## 命令行
+
+```sh
+xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window]
+```
+
+`--working-directory`（或 `-d`）在启动进程里校验并解析 `DIR`（相对路径和 `~/` 都在那里展开），让终端在该目录打开。已有实例在运行时，`--new-tab` 会在最后一个在用的窗口里加一个该目录的标签（若该窗口已关闭，则取最近活跃的存活窗口），`--new-window` 开一个新窗口，只给 `--working-directory` 则开一个新窗口；没有运行中的实例时，这些参数都会让主窗口直接在 `DIR` 打开。`--new-tab` 与 `--new-window` 互斥，参数或目录无效时窗口不会打开并直接报错退出。裸 `xtty` 保持原行为：第二次启动在主目录开新窗口。
+
+配合 Nautilus 的“在终端中打开”，可把 `nautilus-open-any-terminal` 的自定义本地命令设为 `xtty --working-directory %s`（扩展会负责给替换进去的路径加引号）；加上 `--new-tab` 可开在最后一个在用的窗口而不是新窗口。
+
 ## 配置
 
 文件位于 `~/.config/xtty/config.toml`（或 `$XDG_CONFIG_HOME/xtty/config.toml`），首次生成时包含全部默认值与逐项注释，改完保存即热重载。

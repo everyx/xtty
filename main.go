@@ -11,12 +11,25 @@ import (
 
 	xtty "xtty/internal/app"
 	"xtty/internal/config"
+	xtlaunch "xtty/internal/launch"
 
 	// Registers the catalogs (the appName the packages list xTTY under).
 	_ "xtty/locales"
 )
 
 func main() {
+	var initial *xtlaunch.Request
+	parseLaunch := func(args []string) ([]byte, error) {
+		req, ok, err := xtlaunch.Parse(args)
+		if err != nil {
+			return nil, fmt.Errorf("xtty: %w", err)
+		}
+		if !ok {
+			return nil, nil
+		}
+		initial = &req
+		return req.Marshal()
+	}
 	nsgo.Run(func(app *core.Scope) {
 		c, err := config.Load()
 		if err != nil {
@@ -26,6 +39,9 @@ func main() {
 		}
 		a := xtty.New(c)
 		a.SetAppScope(app)
+		if initial != nil {
+			a.SetInitialLaunch(*initial)
+		}
 		if err != nil {
 			a.Reload(c, err)
 		}
@@ -36,6 +52,6 @@ func main() {
 			config.Watch(path, 500e6, a.Reload)
 		}
 		nsgo.SetMainView(app, a.Root)
-	}, nsgo.WindowSize(1100, 720), nsgo.WindowTitleBar(core.TitleBarHidden, xtty.TitleBarHeight),
+	}, nsgo.LaunchFiles(nil), nsgo.LaunchData(parseLaunch), nsgo.WindowSize(1100, 720), nsgo.WindowTitleBar(core.TitleBarHidden, xtty.TitleBarHeight),
 		nsgo.WindowMaterial(core.WindowMaterialMica))
 }

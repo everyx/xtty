@@ -11,11 +11,18 @@ import (
 
 // newTab opens a terminal in a new tab of the window, in the active one's
 // directory.
-func (a *App) newTab(w *Workspace) {
+func (a *App) newTab(w *Workspace) { a.addTab(w, "") }
+
+// addTab opens a terminal in a new tab of w in dir, or the window's active
+// directory when dir is empty.
+func (a *App) addTab(w *Workspace, dir string) *Tab {
 	if w == nil {
-		return
+		return nil
 	}
-	w.newTab(a.cfgValue, w.activeDir())
+	if dir == "" {
+		dir = w.activeDir()
+	}
+	return w.newTab(a.cfgValue, dir)
 }
 
 // split splits the active tab's focused terminal's group: beside it when

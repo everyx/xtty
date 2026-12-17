@@ -8,6 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 
 	"xtty/internal/config"
+	xtlaunch "xtty/internal/launch"
 	xtterm "xtty/internal/terminal"
 )
 
@@ -42,6 +43,16 @@ type App struct {
 	// Terminal callbacks resolve their owner through it at fire time,
 	// so a tab surviving its origin window keeps working.
 	workspaces []*Workspace
+	// lastUsed is the workspace of the window most recently active; a
+	// launch asking for a new tab targets it. Cleared when it disposes.
+	lastUsed *Workspace
+	// activitySeq stamps each window activation so the fallback after a
+	// disposed last-used window still picks the most recently active one.
+	activitySeq uint64
+	// initial is the first launch's request: its Dir seeds the main window,
+	// and its matching LaunchData payload is consumed rather than handled
+	// again.
+	initial *xtlaunch.Request
 	// maximizedOnStart restores a maximized main window once it exists.
 	maximizedOnStart bool
 }
@@ -49,6 +60,13 @@ type App struct {
 // SetAppScope retains the nsgo.Run scope as the app anchor (see
 // appScope). main.go calls it before RestoreFrame.
 func (a *App) SetAppScope(cx *core.Scope) { a.appScope = cx }
+
+// SetInitialLaunch applies the parsed first-launch request: its directory
+// seeds the main window, and the matching LaunchData event the backend
+// queues is consumed rather than handled again.
+func (a *App) SetInitialLaunch(req xtlaunch.Request) {
+	a.initial = &req
+}
 
 // anchorScope is the scope terminal sessions post to: appScope, or a.scope
 // before SetAppScope/init ran (tests).

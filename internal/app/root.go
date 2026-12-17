@@ -9,6 +9,7 @@ import (
 
 	"xtty/internal/config"
 	"xtty/internal/i18n"
+	xtlaunch "xtty/internal/launch"
 )
 
 // Root renders the main window. It is a Main: the platform builds it again as
@@ -37,15 +38,34 @@ func (a *App) init(cx *core.Scope) {
 	// A second launch (desktop icon, `xtty` again) hands off to this
 	// running instance as a reopen: open a fresh window, the way
 	// terminals do. Without a handler the platform only raises the
-	// main window, and the launch looks like it did nothing.
-	a.appScope.Run(func() { a.appScope.OnReopen(func() { a.newWindow() }) })
+	// main window, and the launch looks like it did nothing. A launch
+	// carrying --working-directory/--new-tab/--new-window delivers
+	// LaunchData instead and suppresses reopen, so handleLaunch owns it.
+	a.appScope.Run(func() {
+		a.appScope.OnReopen(func() { a.newWindow() })
+		a.appScope.OnLaunchData(func(data []byte) {
+			req, err := xtlaunch.Unmarshal(data)
+			if err != nil {
+				return
+			}
+			if a.initial != nil && req == *a.initial {
+				a.initial = nil
+				return
+			}
+			a.handleLaunch(req)
+		})
+	})
 	// The app ends when its last window closes — never when the main
 	// window does. Declared explicitly so a future framework default
 	// change cannot silently flip multi-window lifetime (and take
 	// every secondary window with it).
 	a.appScope.SetShutdownMode(core.ShutdownOnLastWindowClose)
 	cx.Effect(func() { a.applyPresentation(cx) })
-	a.ws = a.NewWorkspace(cx, a.cfg.Get())
+	dir := ""
+	if a.initial != nil {
+		dir = a.initial.Dir
+	}
+	a.ws = a.newWorkspace(cx, a.cfg.Get(), dir)
 }
 
 // windowView is one window: its workspace and the shortcuts of its chrome.
@@ -195,12 +215,58 @@ func (a *App) openWindow(content func(wx *core.Scope) core.Node) *core.Window {
 }
 
 // newWindow opens another window, its own workspace of terminals.
-func (a *App) newWindow() {
+func (a *App) newWindow() { a.newWindowIn("") }
+
+// newWindowIn opens another window whose first terminal starts in dir (or
+// the home directory when empty).
+func (a *App) newWindowIn(dir string) {
 	cfg := a.cfg.Get()
 	a.openWindow(func(wx *core.Scope) core.Node {
-		ws := a.NewWorkspace(wx, cfg)
+		ws := a.newWorkspace(wx, cfg, dir)
 		return a.windowView(wx, ws)
 	})
+}
+
+// handleLaunch applies a second-launch request from the running instance:
+// new-tab targets the last-used window, everything else opens a window.
+func (a *App) handleLaunch(req xtlaunch.Request) {
+	if req.Action == xtlaunch.ActionNewTab {
+		w := a.lastUsedWorkspace()
+		if w == nil {
+			a.newWindowIn(req.Dir)
+			return
+		}
+		if t := a.addTab(w, req.Dir); t != nil {
+			w.focusPanel(t, t.activePanel.Get())
+			w.focusWindow()
+		}
+		return
+	}
+	a.newWindowIn(req.Dir)
+}
+
+// lastUsedWorkspace returns the window most recently active, falling back
+// to the newest live workspace with a tab when that window is gone.
+func (a *App) lastUsedWorkspace() *Workspace {
+	if a.launchableWorkspace(a.lastUsed) {
+		return a.lastUsed
+	}
+	var best *Workspace
+	var seq uint64
+	for _, ws := range a.workspaces {
+		if !a.launchableWorkspace(ws) {
+			continue
+		}
+		if best == nil || ws.activeSeq >= seq {
+			best, seq = ws, ws.activeSeq
+		}
+	}
+	return best
+}
+
+// launchableWorkspace reports whether ws is live and has a tab to target.
+func (a *App) launchableWorkspace(ws *Workspace) bool {
+	return a.registered(ws) && ws.activeTab() != nil
 }
 
 // Reload applies settings read from the file; a file that does not parse
