@@ -17,6 +17,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"xtty/internal/config"
+	xtlaunch "xtty/internal/launch"
 )
 
 // TestMain hands the main thread to the platform under nsgo test.
@@ -53,11 +54,21 @@ func startPrepared(t *testing.T, cfg config.Config, prepare func(a *App, cx *cor
 }
 
 // startWithWindows mounts the app as nsgo.Run does, with a Linux desktop
-// environment that opens real second windows for multi-window drag tests.
+// environment that opens real second windows for multi-window tests.
 func startWithWindows(t *testing.T, cfg config.Config) (*nsgotest.App, *App) {
+	t.Helper()
+	return startWithWindowsLaunch(t, cfg, nil)
+}
+
+// startWithWindowsLaunch starts like startWithWindows, applying an initial
+// launch request before the main view mounts when req is non-nil.
+func startWithWindowsLaunch(t *testing.T, cfg config.Config, req *xtlaunch.Request) (*nsgotest.App, *App) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	a := New(cfg)
+	if req != nil {
+		a.SetInitialLaunch(*req)
+	}
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		a.SetAppScope(cx)
 		cx.SetMainView(a.Root)
@@ -1568,6 +1579,30 @@ func workspaceOfTab(a *App, tab *Tab) *Workspace {
 	return nil
 }
 
+// mustLaunchPayload parses and encodes CLI arguments as a LaunchData payload.
+func mustLaunchPayload(t *testing.T, args ...string) []byte {
+	t.Helper()
+	req, ok, err := xtlaunch.Parse(args)
+	if err != nil || !ok {
+		t.Fatalf("Parse(%q) = %+v, %v, %v", args, req, ok, err)
+	}
+	data, err := req.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// tabWantedDir returns the directory the tab's first terminal was started in.
+func tabWantedDir(t *testing.T, a *App, tab *Tab) string {
+	t.Helper()
+	ts, ok := a.Terminal(tab.activePanel.Get())
+	if !ok {
+		t.Fatalf("no terminal for tab %s", tab.key)
+	}
+	return ts.WantedDir()
+}
+
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -2380,6 +2415,221 @@ func TestValueDropSplitTabFirstPanelClosed(t *testing.T) {
 	}
 	if got := workspaceOfTab(a, tab); got != ws2 {
 		t.Fatal("split tab with closed first panel did not land in target window")
+	}
+}
+
+// TestInitialLaunchUsesWorkingDirectory checks a first launch with -d starts
+// the main window's first terminal in that directory, consumes its queued
+// LaunchData payload without opening another window, and then handles a
+// later second-launch payload.
+func TestInitialLaunchUsesWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	req, ok, err := xtlaunch.Parse([]string{"--working-directory", dir})
+	if err != nil || !ok {
+		t.Fatalf("Parse = %+v, %v, %v", req, ok, err)
+	}
+	app, a := startWithWindowsLaunch(t, config.Default(), &req)
+	if got := len(a.workspaces); got != 1 {
+		t.Fatalf("workspaces = %d after initial launch, want 1", got)
+	}
+	tab := a.ws.tabs.Get()[0]
+	if got := tabWantedDir(t, a, tab); got != dir {
+		t.Fatalf("initial terminal dir = %q, want %q", got, dir)
+	}
+	// The backend delivers the first-launch payload too; it must be consumed
+	// rather than handled as a second launch.
+	initialPayload, err := req.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Launch(nsgotest.Launch{Data: initialPayload})
+	app.Settle()
+	if got := len(a.workspaces); got != 1 {
+		t.Fatalf("workspaces = %d after initial payload, want 1 (no extra window)", got)
+	}
+	if got := len(a.ws.tabs.Get()); got != 1 {
+		t.Fatalf("tabs = %d after initial payload, want 1", got)
+	}
+	// A real second launch now adds a tab in its directory.
+	dir2 := t.TempDir()
+	app.Launch(nsgotest.Launch{Data: mustLaunchPayload(t, "-d", dir2, "--new-tab")})
+	app.Settle()
+	if got := len(a.ws.tabs.Get()); got != 2 {
+		t.Fatalf("tabs after second launch = %d, want 2", got)
+	}
+	if got := tabWantedDir(t, a, a.ws.activeTab()); got != dir2 {
+		t.Fatalf("new tab dir = %q, want %q", got, dir2)
+	}
+}
+
+// TestInitialLaunchWithActionStillOpensOneMainWindow checks --new-tab on a
+// cold launch does not add anything beyond the main window.
+func TestInitialLaunchWithActionStillOpensOneMainWindow(t *testing.T) {
+	req, ok, err := xtlaunch.Parse([]string{"--new-tab"})
+	if err != nil || !ok {
+		t.Fatalf("Parse = %+v, %v, %v", req, ok, err)
+	}
+	_, a := startWithWindowsLaunch(t, config.Default(), &req)
+	if len(a.workspaces) != 1 || len(a.ws.tabs.Get()) != 1 {
+		t.Fatalf("initial launch = %d workspaces, %d tabs; want 1 and 1", len(a.workspaces), len(a.ws.tabs.Get()))
+	}
+}
+
+// TestSecondLaunchNewTabTargetsLastUsedWindow switches window lifecycles to
+// verify --new-tab lands in the last-used window with the requested dir.
+func TestSecondLaunchNewTabTargetsLastUsedWindow(t *testing.T) {
+	app, a := startWithWindows(t, config.Default())
+	app.Post(func() { a.newWindow() })
+	app.Settle()
+	if len(a.workspaces) != 2 {
+		t.Fatalf("workspaces = %d, want 2", len(a.workspaces))
+	}
+	mainWS, secondWS := a.workspaces[0], a.workspaces[1]
+	dirMain, dirSecond := t.TempDir(), t.TempDir()
+
+	// Headless starts both windows active; toggle main inactive then active
+	// to exercise the real focus transition that records it as last used.
+	app.SetWindowEnvironment("", func(env *core.Environment) { env.Lifecycle = core.LifecycleInactive })
+	app.SetWindowEnvironment("", func(env *core.Environment) { env.Lifecycle = core.LifecycleActive })
+	app.Launch(nsgotest.Launch{Data: mustLaunchPayload(t, "-d", dirMain, "--new-tab")})
+	app.Settle()
+	if len(a.workspaces) != 2 {
+		t.Fatalf("workspaces after new-tab = %d, want 2", len(a.workspaces))
+	}
+	if got := len(mainWS.tabs.Get()); got != 2 {
+		t.Fatalf("main window tabs = %d, want 2", got)
+	}
+	if got := len(secondWS.tabs.Get()); got != 1 {
+		t.Fatalf("second window tabs = %d, want 1", got)
+	}
+	firstNew := mainWS.activeTab()
+	if got := tabWantedDir(t, a, firstNew); got != dirMain {
+		t.Fatalf("new tab dir = %q, want %q", got, dirMain)
+	}
+
+	app.SetWindowEnvironment("xTTY", func(env *core.Environment) { env.Lifecycle = core.LifecycleInactive })
+	app.SetWindowEnvironment("xTTY", func(env *core.Environment) { env.Lifecycle = core.LifecycleActive })
+	app.Launch(nsgotest.Launch{Data: mustLaunchPayload(t, "-d", dirSecond, "--new-tab")})
+	app.Settle()
+	if len(a.workspaces) != 2 {
+		t.Fatalf("workspaces after second new-tab = %d, want 2", len(a.workspaces))
+	}
+	if got := len(secondWS.tabs.Get()); got != 2 {
+		t.Fatalf("second window tabs = %d, want 2", got)
+	}
+	if got := len(mainWS.tabs.Get()); got != 2 {
+		t.Fatalf("main window tabs changed to %d, want 2", got)
+	}
+	secondNew := secondWS.activeTab()
+	if got := tabWantedDir(t, a, secondNew); got != dirSecond {
+		t.Fatalf("second new tab dir = %q, want %q", got, dirSecond)
+	}
+}
+
+// TestSecondLaunchNewTabWithoutDirUsesActiveDir checks --new-tab without
+// --working-directory opens in the target window's active terminal dir.
+func TestSecondLaunchNewTabWithoutDirUsesActiveDir(t *testing.T) {
+	app, a := startWithWindows(t, config.Default())
+	dir := t.TempDir()
+	ts, ok := a.Terminal("term-1")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no first terminal")
+	}
+	ts.Term().Feed([]byte("\x1b]7;file://" + dir + "\x07"))
+	app.WaitUntil(2*time.Second, func() bool { return a.ws.panelDir("term-1") == dir })
+	app.Launch(nsgotest.Launch{Data: mustLaunchPayload(t, "--new-tab")})
+	app.Settle()
+	if got := len(a.ws.tabs.Get()); got != 2 {
+		t.Fatalf("tabs after --new-tab = %d, want 2", got)
+	}
+	if got := tabWantedDir(t, a, a.ws.activeTab()); got != dir {
+		t.Fatalf("new tab dir = %q, want active dir %q", got, dir)
+	}
+}
+
+// TestLaunchFallbackUsesMostRecentlyActiveWorkspace checks that when the
+// last-used workspace is gone, fallback picks the highest activation stamp
+// rather than simple creation order.
+func TestLaunchFallbackUsesMostRecentlyActiveWorkspace(t *testing.T) {
+	_, a := start(t, config.Default())
+	ws1 := a.ws
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	ws3 := a.NewWorkspace(a.ws.scope, config.Default())
+	ws1.activeSeq = 5
+	ws2.activeSeq = 7
+	ws3.activeSeq = 6
+	a.lastUsed = nil
+	if got := a.lastUsedWorkspace(); got != ws2 {
+		t.Fatalf("lastUsedWorkspace = %v, want most recently active ws2", got)
+	}
+}
+
+// TestInitialPayloadMismatchStillHandled checks the pending initial payload
+// only consumes a matching payload, so an earlier different launch is not lost.
+func TestInitialPayloadMismatchStillHandled(t *testing.T) {
+	dir := t.TempDir()
+	req, ok, err := xtlaunch.Parse([]string{"--working-directory", dir})
+	if err != nil || !ok {
+		t.Fatalf("Parse = %+v, %v, %v", req, ok, err)
+	}
+	app, a := startWithWindowsLaunch(t, config.Default(), &req)
+	dir2 := t.TempDir()
+	app.Launch(nsgotest.Launch{Data: mustLaunchPayload(t, "-d", dir2, "--new-tab")})
+	app.Settle()
+	if got := len(a.ws.tabs.Get()); got != 2 {
+		t.Fatalf("tabs after non-matching launch = %d, want 2", got)
+	}
+	if got := tabWantedDir(t, a, a.ws.activeTab()); got != dir2 {
+		t.Fatalf("new tab dir = %q, want %q", got, dir2)
+	}
+	initialPayload, err := req.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Launch(nsgotest.Launch{Data: initialPayload})
+	app.Settle()
+	if got := len(a.workspaces); got != 1 {
+		t.Fatalf("workspaces after matching initial payload = %d, want 1", got)
+	}
+	if got := len(a.ws.tabs.Get()); got != 2 {
+		t.Fatalf("tabs after matching initial payload = %d, want 2", got)
+	}
+}
+
+// TestSecondLaunchNewWindowAndDefault checks --new-window and a bare
+// --working-directory launch each open a new window in the requested dir.
+func TestSecondLaunchNewWindowAndDefault(t *testing.T) {
+	app, a := startWithWindows(t, config.Default())
+	dir1, dir2 := t.TempDir(), t.TempDir()
+	app.Launch(nsgotest.Launch{Data: mustLaunchPayload(t, "-d", dir1, "--new-window")})
+	app.Settle()
+	if got := len(a.workspaces); got != 2 {
+		t.Fatalf("workspaces after --new-window = %d, want 2", got)
+	}
+	if got := tabWantedDir(t, a, a.workspaces[1].tabs.Get()[0]); got != dir1 {
+		t.Fatalf("new window dir = %q, want %q", got, dir1)
+	}
+	if got := len(a.ws.tabs.Get()); got != 1 {
+		t.Fatalf("main tabs changed to %d, want 1", got)
+	}
+	app.Launch(nsgotest.Launch{Data: mustLaunchPayload(t, "--working-directory", dir2)})
+	app.Settle()
+	if got := len(a.workspaces); got != 3 {
+		t.Fatalf("workspaces after --working-directory = %d, want 3", got)
+	}
+	if got := tabWantedDir(t, a, a.workspaces[2].tabs.Get()[0]); got != dir2 {
+		t.Fatalf("default action new window dir = %q, want %q", got, dir2)
+	}
+}
+
+// TestBareLaunchReopensWindow checks a launch without a LaunchData payload
+// still reaches OnReopen and opens the familiar new window.
+func TestBareLaunchReopensWindow(t *testing.T) {
+	app, a := startWithWindows(t, config.Default())
+	app.Launch(nsgotest.Launch{})
+	app.Settle()
+	if got := len(a.workspaces); got != 2 {
+		t.Fatalf("workspaces after bare launch = %d, want 2", got)
 	}
 }
 

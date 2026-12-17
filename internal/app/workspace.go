@@ -118,6 +118,9 @@ type Workspace struct {
 	dragGrabY  core.Points // press point in tab-list coordinates
 	dragBounds map[string]core.Bounds
 	dragOthers []*Tab
+	// activeSeq is the activation order stamped when this window is focused,
+	// so last-used fallback survives another window's disposal.
+	activeSeq uint64
 }
 
 // Tab is one tab: its split tree (a dock area over its own layout), the
@@ -153,6 +156,10 @@ type Tab struct {
 // NewWorkspace makes a window's workspace with the settings c holds: a
 // first tab holding one terminal.
 func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
+	return a.newWorkspace(cx, c, "")
+}
+
+func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspace {
 	w := &Workspace{app: a, scope: cx,
 		tabs:       core.NewSignalFunc(cx, nil, sameTabs),
 		active:     core.NewSignal(cx, ""),
@@ -179,6 +186,9 @@ func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
 		if w.hasTabDrag() {
 			w.abortTabDrag()
 		}
+		if a.lastUsed == w {
+			a.lastUsed = nil
+		}
 		a.saveBarWidth(w)
 		for i, x := range a.workspaces {
 			if x == w {
@@ -187,7 +197,16 @@ func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
 			}
 		}
 	})
-	w.newTab(c, "")
+	w.newTab(c, dir)
+	// A window is the last-used one while it has focus; launches asking
+	// for a new tab target it.
+	cx.Effect(func() {
+		if cx.Env().Lifecycle() == core.LifecycleActive {
+			a.activitySeq++
+			w.activeSeq = a.activitySeq
+			a.lastUsed = w
+		}
+	})
 	// The window controls follow the folded title bar: hidden while the bar is
 	// hidden, shown with it on hover, and shown whenever the sidebar is open.
 	cx.Effect(func() {
@@ -1983,6 +2002,13 @@ func (w *Workspace) focusPanel(t *Tab, key string) {
 			r.Focus()
 		}
 	})
+}
+
+// focusWindow raises and activates the window this workspace belongs to.
+func (w *Workspace) focusWindow() {
+	if win := w.scope.CurrentWindow(); win != nil {
+		win.Focus()
+	}
 }
 
 // cycleTab shows the tab delta places after the active one, wrapping.

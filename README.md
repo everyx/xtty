@@ -57,6 +57,16 @@ go run .                  # build and run from the source tree
 
 The app icon is `assets/Icon.svg`; NSGo packages a PNG, so the scripts generate `build/Icon.png` (gitignored) with `rsvg-convert` before `nsgo dev` or `nsgo build`. Install `librsvg2-bin` on Debian/Ubuntu to run them.
 
+## Command line
+
+```sh
+xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window]
+```
+
+`--working-directory` (or `-d`) validates `DIR` in the launching process (relative paths and `~/` are resolved there) and opens the terminal in it. With an instance already running, `--new-tab` adds a tab with that directory to the last-used window (falling back to the most recently active live one), `--new-window` opens a new window, and `--working-directory` alone opens a new window; without a running instance any of them starts the main window in `DIR`. `--new-tab` and `--new-window` are mutually exclusive, and invalid flags or directories fail before a window opens. Bare `xtty` keeps its old behavior: a second launch opens a new window at home.
+
+For Nautilus's "Open in Terminal" action, set `nautilus-open-any-terminal`'s custom local command to `xtty --working-directory %s` (the extension quotes the substituted path); add `--new-tab` to open a tab in the last-used window instead of a new window.
+
 ## Configuration
 
 The file is `~/.config/xtty/config.toml` (or `$XDG_CONFIG_HOME/xtty/config.toml`). It is written with every setting at its default and a comment beside each, and edits reload live.
