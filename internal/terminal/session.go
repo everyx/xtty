@@ -48,6 +48,12 @@ type Session struct {
 	// onNotify hears a program's desktop notification, on the scope's
 	// goroutine.
 	onNotify func(title, body string)
+	// slave keeps one PTY slave fd open while the shell runs so the reader
+	// cannot see EOF and call NSGo's session-wide close before the shell is
+	// reaped (see closeDiscarded).
+	slaveMu  sync.Mutex
+	slave    *os.File
+	slaveGen uint64
 }
 
 // NewSession makes a session with empty signals, before its program starts.
@@ -103,9 +109,68 @@ func (s *Session) Running() bool {
 
 // Close ends the program and forgets the terminal.
 func (s *Session) Close() {
+	s.slaveMu.Lock()
+	s.slaveGen++
+	slave := s.slave
+	s.slave = nil
+	s.slaveMu.Unlock()
 	if s.term != nil {
 		s.term.Close()
 		s.term = nil
+	}
+	if slave != nil {
+		_ = slave.Close()
+	}
+}
+
+// closeForDiscard ends a panel's terminal when its tab or pane is closed.
+// It hangs up only the shell's process group so background process groups
+// started from the shell (a GUI app launched with `winc .`, for example) stay
+// alive, matching Ghostty and Ptyxis; see closeDiscarded.
+func (s *Session) closeForDiscard() {
+	s.slaveMu.Lock()
+	s.slaveGen++
+	term := s.term
+	s.term = nil
+	slave := s.slave
+	s.slave = nil
+	s.slaveMu.Unlock()
+	if term != nil {
+		closeDiscarded(term, slave)
+	} else if slave != nil {
+		_ = slave.Close()
+	}
+}
+
+// keepSlave starts holding the shell's PTY slave for the lifetime of term, so
+// a daemonized background process closing its stdio cannot make the reader
+// reach EOF before NSGo reaps the shell and closes the PTY itself.
+func (s *Session) keepSlave(term *terminal.Terminal, gen uint64) {
+	keepSlave(term, func(f *os.File) bool {
+		s.slaveMu.Lock()
+		defer s.slaveMu.Unlock()
+		if s.slaveGen != gen {
+			return false
+		}
+		s.slave = f
+		return true
+	})
+}
+
+// releaseSlaveFor closes the held slave once its terminal has finished, so
+// shells that exit on their own do not keep an fd open after OnExit.
+func (s *Session) releaseSlaveFor(gen uint64) {
+	s.slaveMu.Lock()
+	if s.slaveGen != gen {
+		s.slaveMu.Unlock()
+		return
+	}
+	s.slaveGen++
+	slave := s.slave
+	s.slave = nil
+	s.slaveMu.Unlock()
+	if slave != nil {
+		_ = slave.Close()
 	}
 }
 
@@ -116,6 +181,15 @@ func (s *Session) start(cx *core.Scope, c config.Config, dir string, onExit func
 	s.onNotify = onNotify
 	s.atPrompt.Store(false)
 	s.exited.Store(false)
+	s.slaveMu.Lock()
+	s.slaveGen++
+	gen := s.slaveGen
+	oldSlave := s.slave
+	s.slave = nil
+	s.slaveMu.Unlock()
+	if oldSlave != nil {
+		_ = oldSlave.Close()
+	}
 	opts := terminal.Options{
 		Command: c.Terminal.Shell,
 		// Declare the terminal's identity the way Ghostty does: our core
@@ -157,6 +231,7 @@ func (s *Session) start(cx *core.Scope, c config.Config, dir string, onExit func
 			}
 		},
 		OnExit: func(code int) {
+			s.releaseSlaveFor(gen)
 			cx.Post(func() {
 				s.exited.Store(true)
 				if s.onExit != nil {
@@ -170,6 +245,7 @@ func (s *Session) start(cx *core.Scope, c config.Config, dir string, onExit func
 		return err
 	}
 	s.term = t
+	s.keepSlave(t, gen)
 	s.gen.Update(func(n int) int { return n + 1 })
 	return nil
 }
@@ -260,7 +336,7 @@ func (m *Manager) Discard(key string) {
 	delete(m.sessions, key)
 	m.mu.Unlock()
 	if s != nil {
-		s.Close()
+		s.closeForDiscard()
 	}
 }
 
