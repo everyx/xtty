@@ -151,7 +151,7 @@ func TestTerminalFillsMainArea(t *testing.T) {
 	}
 	shot(t, app, "default-left-one-tab")
 	// A second tab goes under the first, not beside it: the bar is vertical.
-	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
 	app.Settle()
 	first := app.Find("id:tab-term-1").WindowFrame()
 	second := app.Find("id:tab-term-2").WindowFrame()
@@ -180,7 +180,7 @@ func TestSplitKeepsTerminalInMainArea(t *testing.T) {
 // style, an unselected one does not and takes a hover, and a tab closes.
 func TestTabActiveStyleAndClose(t *testing.T) {
 	app, a := start(t, config.Default())
-	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
 	app.Settle()
 
 	if app.Find("role:tab term-1").Props.Selected {
@@ -278,7 +278,7 @@ func TestOneGlobalTabBar(t *testing.T) {
 // programs keep running unmounted until their tab is shown again.
 func TestSwitchingTabsShowsOnlyTheActive(t *testing.T) {
 	app, a := start(t, config.Default())
-	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
 	app.Settle()
 	if f := app.Find("id:terminal-term-2").WindowFrame(); f.Size.Width < 700 || f.Size.Height < 600 {
 		t.Fatalf("the active tab's terminal is not laid out at the tab's size: %v", f)
@@ -683,6 +683,70 @@ func TestSearchBarWidthFollowsText(t *testing.T) {
 	}
 	if long.Origin.X+long.Size.Width > area.Origin.X+area.Size.Width {
 		t.Fatalf("the search bar ends at %v, past its container's %v", long.Origin.X+long.Size.Width, area.Origin.X+area.Size.Width)
+	}
+}
+
+// TestNewTabInsertAfterActiveTab checks sidebar + and Ctrl+Shift+T insert
+// the new tab immediately after the active tab, or at the end when the
+// active tab is last.
+func TestNewTabInsertAfterActiveTab(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+
+	app.Press("id:tab-term-1")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active after selecting term-1 = %q", got)
+	}
+	app.Press("id:new-tab")
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-4", "term-2", "term-3"}) {
+		t.Fatalf("order after + = %v, want term-1,term-4,term-2,term-3", got)
+	}
+	if got := a.ws.active.Get(); got != "term-4" {
+		t.Fatalf("active after + = %q, want inserted term-4", got)
+	}
+
+	app.Press("id:tab-term-2")
+	app.Settle()
+	app.Key("ctrl+shift+t")
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-4", "term-2", "term-5", "term-3"}) {
+		t.Fatalf("order after Ctrl+Shift+T = %v, want new tab after term-2", got)
+	}
+	if got := a.ws.active.Get(); got != "term-5" {
+		t.Fatalf("active after Ctrl+Shift+T = %q, want inserted term-5", got)
+	}
+
+	app.Press("id:tab-term-3")
+	app.Settle()
+	app.Press("id:new-tab")
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-4", "term-2", "term-5", "term-3", "term-6"}) {
+		t.Fatalf("order after + on last tab = %v, want term-6 appended", got)
+	}
+	if got := a.ws.active.Get(); got != "term-6" {
+		t.Fatalf("active after + on last tab = %q, want term-6", got)
+	}
+}
+
+// TestLaunchNewTabStillAppends checks --new-tab has no current-tab context
+// and continues to append the new tab at the end of the target window.
+func TestLaunchNewTabStillAppends(t *testing.T) {
+	app, a := startWithWindows(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:tab-term-1")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active after selecting term-1 = %q", got)
+	}
+	app.Launch(nsgotest.Launch{Data: mustLaunchPayload(t, "--new-tab")})
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3", "term-4"}) {
+		t.Fatalf("order after --new-tab = %v, want appended term-4", got)
+	}
+	if got := a.ws.active.Get(); got != "term-4" {
+		t.Fatalf("active after --new-tab = %q, want term-4", got)
 	}
 }
 
@@ -1555,7 +1619,7 @@ func tabOrder(app *nsgotest.App) []string {
 func threeTabs(t *testing.T, app *nsgotest.App, a *App) {
 	t.Helper()
 	for range 2 {
-		a.ws.scope.Post(func() { a.newTab(a.ws) })
+		a.ws.scope.Post(func() { a.addTab(a.ws, "") })
 		app.Settle()
 	}
 }
@@ -2222,7 +2286,7 @@ func TestWorkspaceRegistryResolvesPanels(t *testing.T) {
 func TestMoveTabToOtherWorkspace(t *testing.T) {
 	app, a := start(t, config.Default())
 	// Source holds two tabs so moving one out is allowed.
-	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
 	app.Settle()
 	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
 	tab := a.ws.tabs.Get()[0]
@@ -2346,7 +2410,7 @@ func TestDetachTabToNewWindow(t *testing.T) {
 		content(a.ws.scope)
 		return &core.Window{}
 	}
-	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
 	app.Settle()
 	tab := a.ws.tabs.Get()[0]
 	if !a.detachTabToNewWindow(tab, a.ws) {
@@ -2475,7 +2539,7 @@ func TestClickThenDragOtherTab(t *testing.T) {
 func TestValueDropSplitTabFirstPanelClosed(t *testing.T) {
 	app, a := startWithWindows(t, config.Default())
 	// A second tab keeps the source window alive after the move.
-	a.ws.scope.Post(func() { a.newTab(a.ws) })
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
 	app.Settle()
 	tab := a.ws.tabs.Get()[0]
 	a.ws.scope.Post(func() { a.splitPaneAt(a.ws.scope, a.ws, tab, "term-1", core.PlaceBottom) })

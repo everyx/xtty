@@ -359,8 +359,21 @@ func (w *Workspace) tabOfPanel(key string) *Tab {
 }
 
 // newTab appends a tab holding one terminal, in dir (the home directory
-// when empty), and shows it.
+// when empty), and shows it. Programmatic and CLI launches use this;
+// user-initiated new-tab actions use newTabAfterActive.
 func (w *Workspace) newTab(c config.Config, dir string) *Tab {
+	return w.insertNewTab(c, dir, "")
+}
+
+// newTabAfterActive inserts a tab immediately after the active tab, or
+// appends when there is no active tab, and shows it.
+func (w *Workspace) newTabAfterActive(c config.Config, dir string) *Tab {
+	return w.insertNewTab(c, dir, w.active.Get())
+}
+
+// insertNewTab builds and shows a tab, inserting it after the tab named by
+// afterKey; an empty or unknown afterKey appends at the end.
+func (w *Workspace) insertNewTab(c config.Config, dir, afterKey string) *Tab {
 	key := w.app.sessions.NewKey()
 	t := &Tab{key: key, area: &dock.AreaRef{}, panels: map[string]dock.PanelOptions{},
 		activePanel: core.NewSignal(w.scope, key), refs: map[string]*terminal.Ref{key: &terminal.Ref{}},
@@ -377,7 +390,22 @@ func (w *Workspace) newTab(c config.Config, dir string) *Tab {
 	if len(w.tabs.Get()) > 0 {
 		w.animateTabList()
 	}
-	w.tabs.Update(func(ts []*Tab) []*Tab { return append(ts, t) })
+	w.tabs.Update(func(ts []*Tab) []*Tab {
+		if afterKey != "" {
+			for i, tab := range ts {
+				if tab.key == afterKey {
+					out := make([]*Tab, 0, len(ts)+1)
+					out = append(out, ts[:i+1]...)
+					out = append(out, t)
+					out = append(out, ts[i+1:]...)
+					return out
+				}
+			}
+		}
+		out := make([]*Tab, len(ts), len(ts)+1)
+		copy(out, ts)
+		return append(out, t)
+	})
 	w.active.Set(key)
 	return t
 }
@@ -1174,7 +1202,7 @@ func (w *Workspace) tabBarControls(cx *core.Scope) core.Node {
 			FontWeight: core.FontWeightBold, TextAlign: core.TextAlignCenter},
 		StyleFunc: func() core.Style { return core.Style{Color: cx.Palette().Text} }}
 	plus := ui.IconButton{Icon: lucide.Plus, Label: i18n.T(cx, i18n.NewTab), TestID: "new-tab", Size: shellButtonSize, IconSize: shellIconSize,
-		Tint: func() core.Color { return cx.Palette().Text }, OnPress: func() { w.app.newTab(w) }}
+		Tint: func() core.Color { return cx.Palette().Text }, OnPress: func() { w.app.newTabAfterActive(w) }}
 	return core.View{TestID: "tab-bar-controls", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter,
 		Height: core.Pt(TitleBarHeight), Gap: 0, FlexShrink: core.Shrink(0), Width: core.Pct(100)},
 		Children: []core.Node{

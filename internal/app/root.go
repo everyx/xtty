@@ -155,7 +155,7 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 		bind := func(key string, fn func()) {
 			cx.OnKeyWith(key, core.KeyOptions{When: core.KeyAlways}, fn)
 		}
-		bind("ctrl+shift+t", func() { a.newTab(ws) })
+		bind("ctrl+shift+t", func() { a.newTabAfterActive(ws) })
 		bind("ctrl+shift+w", func() { a.requestCloseTab(cx, ws, ws.activeTab()) })
 		bind("ctrl+shift+e", func() { a.split(cx, ws, true) })
 		bind("ctrl+shift+d", func() { a.split(cx, ws, false) })
