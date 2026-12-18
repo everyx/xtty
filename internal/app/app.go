@@ -23,8 +23,9 @@ type App struct {
 	scope    *core.Scope
 	// sessions owns the terminals and names new panels.
 	sessions *xtterm.Manager
-	// frame is the main window's saved size, read before the window opens
-	// and written when it closes; nil in tests.
+	// frame is the saved window size, read before the main window opens,
+	// written as a window closes and the fallback when a new window's source
+	// has no live frame yet; nil in tests.
 	frame *core.Persisted[frameState]
 	// barWidthInit is the sidebar width new windows start from, restored
 	// from the saved frame in init. Each workspace then holds its own

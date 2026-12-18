@@ -196,10 +196,24 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 	})
 }
 
+// windowSizeFor returns source's live frame size when it is known, falling
+// back to the remembered size and then the defaults when no live frame is
+// reported.
+func (a *App) windowSizeFor(source *Workspace) (core.Points, core.Points) {
+	if source != nil && source.scope != nil {
+		if f := desktop.Frame(source.scope); f.Width > 0 && f.Height > 0 {
+			return f.Width, f.Height
+		}
+	}
+	return a.savedWindowSize()
+}
+
 // tabWindowOptions are the options every window after the main one
-// opens with, detached tabs included, so their chrome matches.
-func tabWindowOptions() core.WindowOptions {
-	return core.WindowOptions{Title: "xTTY", Width: 1100, Height: 720, Material: core.WindowMaterialMica, TitleBar: core.TitleBarHidden, TitleBarHeight: core.Points(TitleBarHeight)}
+// opens with, detached tabs included, so their chrome matches and they start
+// at the previous active window's live size.
+func (a *App) tabWindowOptions(source *Workspace) core.WindowOptions {
+	width, height := a.windowSizeFor(source)
+	return core.WindowOptions{Title: "xTTY", Width: width, Height: height, Material: core.WindowMaterialMica, TitleBar: core.TitleBarHidden, TitleBarHeight: core.Points(TitleBarHeight)}
 }
 
 // openWindow opens a window under the app anchor scope, never under
@@ -210,8 +224,8 @@ func tabWindowOptions() core.WindowOptions {
 // scope (see anchorScope), which reintroduces adoption — unobservable
 // headlessly, where OpenWindow opens nothing; production always sets
 // the real anchor (main.go).
-func (a *App) openWindow(content func(wx *core.Scope) core.Node) *core.Window {
-	return a.anchorScope().OpenWindow(tabWindowOptions(), content)
+func (a *App) openWindow(source *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
+	return a.anchorScope().OpenWindow(a.tabWindowOptions(source), content)
 }
 
 // newWindow opens another window, its own workspace of terminals.
@@ -221,7 +235,8 @@ func (a *App) newWindow() { a.newWindowIn("") }
 // the home directory when empty).
 func (a *App) newWindowIn(dir string) {
 	cfg := a.cfg.Get()
-	a.openWindow(func(wx *core.Scope) core.Node {
+	source := a.lastUsedWorkspace()
+	a.openWindow(source, func(wx *core.Scope) core.Node {
 		ws := a.newWorkspace(wx, cfg, dir)
 		return a.windowView(wx, ws)
 	})

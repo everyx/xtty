@@ -59,6 +59,6 @@ func main() {
 			config.Watch(path, 500e6, a.Reload)
 		}
 		nsgo.SetMainView(app, a.Root)
-	}, nsgo.LaunchFiles(nil), nsgo.LaunchData(parseLaunch), nsgo.WindowSize(1100, 720), nsgo.WindowTitleBar(core.TitleBarHidden, xtty.TitleBarHeight),
+	}, nsgo.LaunchFiles(nil), nsgo.LaunchData(parseLaunch), nsgo.WindowSize(xtty.DefaultWindowWidth, xtty.DefaultWindowHeight), nsgo.WindowTitleBar(core.TitleBarHidden, xtty.TitleBarHeight),
 		nsgo.WindowMaterial(core.WindowMaterialMica))
 }

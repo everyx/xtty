@@ -1937,6 +1937,92 @@ func TestTabDragCancelKeepsOrder(t *testing.T) {
 	assertNoDragState(t, a)
 }
 
+// TestNewWindowUsesPreviousActiveWindowSize reproduces issue #21 and checks
+// new windows take the live size of the previously active window, overriding
+// a different persisted startup size.
+func TestNewWindowUsesPreviousActiveWindowSize(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	a := New(config.Default())
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		a.SetAppScope(cx)
+		a.RestoreFrame(cx)
+		cx.SetMainView(a.Root)
+	}, nsgotest.Size(1000, 700),
+		nsgotest.Storage(map[string]string{"window": `{"version":1,"value":{"Width":1400,"Height":900}}`}),
+		nsgotest.Environment(core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}))
+	if got := app.Surface("index:0").Config(); got.Width != 1400 || got.Height != 900 {
+		t.Fatalf("main window size = %vx%v, want restored 1400x900", got.Width, got.Height)
+	}
+	// Resize the main window live after the restored startup size; the new
+	// window must follow the live size, not the stored 1400x900.
+	app.SetWindowEnvironment("", func(env *core.Environment) {
+		env.WindowFrame = core.WindowFrame{Width: 1200, Height: 800}
+	})
+	app.Post(func() { a.newWindow() })
+	app.Settle()
+	if got := len(a.workspaces); got != 2 {
+		t.Fatalf("workspaces = %d after newWindow, want 2", got)
+	}
+	if got := app.Surface("index:1").Config(); got.Width != 1200 || got.Height != 800 {
+		t.Fatalf("new window size = %vx%v, want live 1200x800", got.Width, got.Height)
+	}
+	// Resize the second window live and make it the active one; a second
+	// launch asking for a new window inherits that live size.
+	app.SetWindowEnvironment("xTTY", func(env *core.Environment) { env.Lifecycle = core.LifecycleInactive })
+	app.SetWindowEnvironment("xTTY", func(env *core.Environment) {
+		env.Lifecycle = core.LifecycleActive
+		env.WindowFrame = core.WindowFrame{Width: 960, Height: 640}
+	})
+	app.Launch(nsgotest.Launch{Data: mustLaunchPayload(t, "--new-window")})
+	app.Settle()
+	if got := len(a.workspaces); got != 3 {
+		t.Fatalf("workspaces = %d after --new-window, want 3", got)
+	}
+	if got := app.Surface("index:2").Config(); got.Width != 960 || got.Height != 640 {
+		t.Fatalf("launched window size = %vx%v, want live 960x640", got.Width, got.Height)
+	}
+}
+
+// TestNewWindowFallsBackToSavedSizeWithoutLiveFrame checks a new window uses
+// the remembered size when its source window has no reported live frame yet.
+func TestNewWindowFallsBackToSavedSizeWithoutLiveFrame(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	a := New(config.Default())
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		a.SetAppScope(cx)
+		a.RestoreFrame(cx)
+		cx.SetMainView(a.Root)
+	}, nsgotest.Size(1000, 700),
+		nsgotest.Storage(map[string]string{"window": `{"version":1,"value":{"Width":1400,"Height":900}}`}),
+		nsgotest.Environment(core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}))
+	if w, h := a.windowSizeFor(nil); w != 1400 || h != 900 {
+		t.Fatalf("nil source fallback = %vx%v, want saved 1400x900", w, h)
+	}
+	app.Post(func() { a.newWindow() })
+	app.Settle()
+	if got := len(a.workspaces); got != 2 {
+		t.Fatalf("workspaces = %d after newWindow, want 2", got)
+	}
+	if got := app.Surface("index:1").Config(); got.Width != 1400 || got.Height != 900 {
+		t.Fatalf("fallback new window size = %vx%v, want saved 1400x900", got.Width, got.Height)
+	}
+}
+
+// TestNewWindowDefaultsWithoutSavedSize checks the default size stays in
+// place before any window size is remembered or reported live.
+func TestNewWindowDefaultsWithoutSavedSize(t *testing.T) {
+	app, a := startWithWindows(t, config.Default())
+	app.Post(func() { a.newWindow() })
+	app.Settle()
+	if got := len(a.workspaces); got != 2 {
+		t.Fatalf("workspaces = %d after newWindow, want 2", got)
+	}
+	cfg := app.Surface("index:1").Config()
+	if cfg.Width != DefaultWindowWidth || cfg.Height != DefaultWindowHeight {
+		t.Fatalf("new window size = %vx%v, want default %vx%v", cfg.Width, cfg.Height, DefaultWindowWidth, DefaultWindowHeight)
+	}
+}
+
 // TestSaveBarWidthLastWriterWins checks the persisted sidebar width is
 // whichever workspace saved last (in production: whichever window was
 // disposed last), not permanently the main window's.
