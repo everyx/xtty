@@ -104,3 +104,26 @@ func TestPayloadRoundTrip(t *testing.T) {
 		t.Fatal("Unmarshal accepted unknown action")
 	}
 }
+
+func TestParseLegacyFlagForms(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		args   []string
+		want   Request
+		wantOK bool
+	}{
+		{[]string{"-new-tab"}, Request{Action: ActionNewTab}, true},
+		{[]string{"-new-window"}, Request{Action: ActionNewWindow}, true},
+		{[]string{"-working-directory", dir, "-new-tab"}, Request{Dir: dir, Action: ActionNewTab}, true},
+		{[]string{"-working-directory=" + dir}, Request{Dir: dir}, true},
+		{[]string{"--d", dir}, Request{Dir: dir}, true},
+		{[]string{"--d=" + dir, "-new-tab"}, Request{Dir: dir, Action: ActionNewTab}, true},
+		{[]string{"-new-tab=false"}, Request{}, false},
+	}
+	for _, tc := range cases {
+		got, ok, err := Parse(tc.args)
+		if err != nil || ok != tc.wantOK || got != tc.want {
+			t.Errorf("Parse(%q) = %+v, %v, %v; want %+v, %v", tc.args, got, ok, err, tc.want, tc.wantOK)
+		}
+	}
+}

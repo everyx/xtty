@@ -63,6 +63,16 @@ xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window]
 
 `--working-directory`（或 `-d`）在启动进程里校验并解析 `DIR`（相对路径和 `~/` 都在那里展开），让终端在该目录打开。已有实例在运行时，`--new-tab` 会在最后一个在用的窗口里加一个该目录的标签（若该窗口已关闭，则取最近活跃的存活窗口），`--new-window` 开一个新窗口，只给 `--working-directory` 则开一个新窗口；没有运行中的实例时，这些参数都会让主窗口直接在 `DIR` 打开。`--new-tab` 与 `--new-window` 互斥，参数或目录无效时窗口不会打开并直接报错退出。裸 `xtty` 保持原行为：第二次启动在主目录开新窗口。
 
+shell 补全脚本按需生成，Linux 安装包会自动安装：
+
+```sh
+xtty completion bash   # 输出 bash 补全脚本
+xtty completion zsh
+xtty completion fish
+```
+
+安装包会放到 `/usr/share/bash-completion/completions/xtty.bash`、`/usr/share/zsh/site-functions/_xtty` 与 `/usr/share/fish/vendor_completions.d/xtty.fish`；Bash 补全依赖 `bash-completion` 包。
+
 配合 Nautilus 的“在终端中打开”，可把 `nautilus-open-any-terminal` 的自定义本地命令设为 `xtty --working-directory %s`（扩展会负责给替换进去的路径加引号）；加上 `--new-tab` 可开在最后一个在用的窗口而不是新窗口。
 
 ## 配置

@@ -7,6 +7,10 @@ linux:
   categories: [System, TerminalEmulator]
   license: GPL-3.0-only
   maintainer: "everyx <lunt.luo@gmail.com>"
+  share: build/share
+  recommends:
+    deb: [bash-completion]
+    arch: ["bash-completion: bash completion"]
 release:
   github: everyx/xtty
 icon:

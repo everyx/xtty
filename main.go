@@ -18,6 +18,13 @@ import (
 )
 
 func main() {
+	if handled, err := xtlaunch.HandleCLI(os.Args[1:], os.Stdout, os.Stderr); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "xtty:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	var initial *xtlaunch.Request
 	parseLaunch := func(args []string) ([]byte, error) {
 		req, ok, err := xtlaunch.Parse(args)
