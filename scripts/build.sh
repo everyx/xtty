@@ -4,6 +4,6 @@
 # builds one target.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-./scripts/icon.sh
 ./scripts/completions.sh
+go generate .
 exec go tool nsgo build "$@"

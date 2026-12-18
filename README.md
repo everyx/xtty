@@ -41,7 +41,6 @@ What works today:
 - Linux (the only supported platform)
 - Go 1.27.5 or newer
 - GTK 4.14+, Pango and Cairo (the NSGo Linux backend)
-- `rsvg-convert` (from `librsvg2-bin`) to build from source
 
 The `.deb`, Arch package and `.AppImage` from `go tool nsgo build` carry `libghostty-vt` and need no Go toolchain on the target.
 
@@ -55,7 +54,7 @@ go run .                  # build and run from the source tree
 
 `./scripts/build.sh` writes a `.deb`, an Arch `.pkg.tar.gz` and an `.AppImage` under `dist/releases/` for each target in `nsgo.yaml`. The first run writes a commented default config file.
 
-The app icon is `assets/Icon.svg`; NSGo packages a PNG, so the scripts generate `build/Icon.png` (gitignored) with `rsvg-convert` before `nsgo dev` or `nsgo build`. Install `librsvg2-bin` on Debian/Ubuntu to run them.
+The app icon is `assets/Icon.svg`; NSGo packages a PNG, so `go generate .` (run by the scripts before `nsgo dev` or `nsgo build`) rasterizes `build/Icon.png` (gitignored) with NSGo's pure-Go `image/svg` package. No external SVG tool is needed.
 
 ## Command line
 
@@ -127,7 +126,7 @@ Missing glyphs fall back through fontconfig on their own: you only name the main
 SKIP_BUILD=1 ./scripts/check.sh    # skip the package build
 ```
 
-The chain is `gofmt`, `go vet . ./internal/...`, `go test -race . ./internal/...`, `go tool nsgo check -target linux_x64,linux_arm64`, then `./scripts/build.sh` and a check that each Linux installer exists. `.github/workflows/ci.yml` runs it under `xvfb-run`.
+The chain is `gofmt`, `go vet ./...`, `go test -race ./...`, `go tool nsgo check -target linux_x64,linux_arm64`, then `./scripts/build.sh` and a check that each Linux installer exists. `.github/workflows/ci.yml` runs it under `xvfb-run`.
 
 The UI tests run headless through NSGo's test harness (`internal/app/app_test.go`). To smoke-test a real window without touching your desktop:
 

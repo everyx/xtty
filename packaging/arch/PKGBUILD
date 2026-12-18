@@ -8,7 +8,7 @@ url="https://github.com/everyx/xtty"
 license=('GPL-3.0-only')
 depends=('gtk4>=4.14' 'libghostty-vt>=1.1.0' 'hicolor-icon-theme')
 optdepends=('bash-completion: bash completion')
-makedepends=('git' 'go' 'librsvg')
+makedepends=('git' 'go')
 provides=('xtty')
 conflicts=('xtty')
 source=("git+https://github.com/everyx/xtty.git")
@@ -37,16 +37,17 @@ build() {
   # and Load falls back to the system libghostty-vt.so.1 (see #4503).
   # The -X identity flags replicate what `nsgo build` injects (app ID
   # drives the Wayland app_id and the single-instance lock).
-  # The desktop entry is generated, not committed: nsgo build writes
-  # it from nsgo.yaml (name, ID, categories, locales) into its output
-  # tree; package() installs that copy, so it can never drift.
-  ./scripts/icon.sh
+  # Generate build/Icon.png from assets/Icon.svg with NSGo's Go rasterizer.
+  go generate .
   go build \
     -tags nsgo_ghosttyfile \
     -trimpath \
     -ldflags "-X github.com/nsgo-dev/nsgo/core.appName=xTTY -X github.com/nsgo-dev/nsgo/core.appID=io.github.everyx.xtty -X github.com/nsgo-dev/nsgo/core.appVersion=${pkgver} -X github.com/nsgo-dev/nsgo/core.appRelease=1 -X github.com/nsgo-dev/nsgo/core.appBuild=${pkgver}" \
     -o xtty .
   XTTY_BIN="$PWD/xtty" ./scripts/completions.sh
+  # The desktop entry is generated, not committed: nsgo build writes
+  # it from nsgo.yaml (name, ID, categories, locales) into its output
+  # tree; package() installs that copy, so it can never drift.
   # -installers=false: only the generated .desktop is wanted. With
   # installers on, nsgo also builds deb/Arch/AppImage (discarded) and
   # fetches the AppImage runtime from the network at build time,

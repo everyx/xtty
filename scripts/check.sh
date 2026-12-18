@@ -70,7 +70,7 @@ assert_members() {
 }
 
 echo "== icon =="
-./scripts/icon.sh
+go generate .
 
 echo "== shell syntax =="
 for f in scripts/*.sh packaging/arch/PKGBUILD; do
@@ -78,7 +78,7 @@ for f in scripts/*.sh packaging/arch/PKGBUILD; do
 done
 
 echo "== gofmt =="
-unformatted="$(gofmt -l main.go internal)"
+unformatted="$(gofmt -l main.go cmd internal locales)"
 if [ -n "$unformatted" ]; then
   echo "not gofmt'd:" >&2
   echo "$unformatted" >&2
@@ -86,10 +86,10 @@ if [ -n "$unformatted" ]; then
 fi
 
 echo "== go vet =="
-go vet . ./internal/...
+go vet ./...
 
 echo "== go test -race =="
-go test -race . ./internal/...
+go test -race ./...
 
 echo "== completions (headless) =="
 for shell in bash zsh fish; do

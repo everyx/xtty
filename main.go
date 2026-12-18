@@ -2,6 +2,8 @@
 // splits, drawn with NSGo over Ghostty's terminal library.
 package main
 
+//go:generate go run ./cmd/genicon
+
 import (
 	"fmt"
 	"os"
