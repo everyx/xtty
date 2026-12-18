@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.2.0](https://github.com/everyx/xtty/compare/v0.1.0...v0.2.0) (2026-12-18)
+
+
+### Features
+
+* **cli:** generate shell completions with Cobra ([dfcda22](https://github.com/everyx/xtty/commit/dfcda22828606d33fec785beb616394de76d7ea0))
+* **cli:** open terminals from a working directory ([44d2978](https://github.com/everyx/xtty/commit/44d2978fc4b621123d33d8881abe25443666d54a))
+* **hud:** centre the size pill and show divider shares while dragging ([a232f8a](https://github.com/everyx/xtty/commit/a232f8a3894e7a935d306cc2f120dd2348762a43))
+* **tabs:** close tabs on middle click ([eebbd11](https://github.com/everyx/xtty/commit/eebbd112dbe6e7ac2ae2774eeb0a44adb73d2167))
+* **tabs:** drag tabs between windows ([8004a4b](https://github.com/everyx/xtty/commit/8004a4b5315a39da69bfa4c9f37b8294afe2bac2))
+* **tabs:** drag to reorder tabs in the same window ([e811622](https://github.com/everyx/xtty/commit/e81162263968ecbf9b12f1eb38f75444bbaf92c3))
+* **terminal:** insert dropped file paths at the cursor ([f9b9560](https://github.com/everyx/xtty/commit/f9b95606a4668d115f931b1f89d0076aae559925))
+
+
+### Bug Fixes
+
+* **a11y:** follow tab titles in the terminal's accessibility label ([218dceb](https://github.com/everyx/xtty/commit/218dcebe829eba609b32f2f84c2c19203d257406))
+* **arch:** skip installers in the desktop-generation nsgo build ([986b412](https://github.com/everyx/xtty/commit/986b412e590caf0cd02b39a127bd18c8e47d4874))
+* **hud:** skip size pill when a window first opens ([de42948](https://github.com/everyx/xtty/commit/de4294855d1a082263077034406df9b48c164d73))
+* **keys:** move split focus to Ctrl+Alt+arrows, return Alt+arrows to programs ([f08897a](https://github.com/everyx/xtty/commit/f08897a74499561b1fafef261c57a5f40d359ba2))
+* **sidebar:** keep the resize strip below the controls row ([0be2645](https://github.com/everyx/xtty/commit/0be2645b8cd264e889bb736669b83bf54e6e52b2))
+* **tabs:** harden cross-window drag session teardown ([98ed483](https://github.com/everyx/xtty/commit/98ed483f254c7d6d61f5e7fd41c4f50542a9b93e))
+* **tabs:** insert UI new tabs after the active tab ([aa218fd](https://github.com/everyx/xtty/commit/aa218fd24b52983c43080c73bf6bb84c438bb7f8))
+* **tabs:** migrate drags to NSGo's explicit drag session API ([9ab98d7](https://github.com/everyx/xtty/commit/9ab98d7001eff28a3894d9853c4049ed36bbbdcd))
+* **terminal:** keep background jobs alive when closing tabs ([9b0ff3d](https://github.com/everyx/xtty/commit/9b0ff3d606aa9010bab1f5e1ee7475c381c2e426))
+* **windows:** inherit previous active window's live size ([e1e5e1e](https://github.com/everyx/xtty/commit/e1e5e1e860b0e82d4d671fb75931268edf2b9460))
+* **windows:** open windows from the app anchor so they outlive their creator ([2829dbc](https://github.com/everyx/xtty/commit/2829dbc8f92c2e16c9c8069836569501daf124f5))
+* **windows:** title bars, sidebar widths and reopen for new windows ([169ac37](https://github.com/everyx/xtty/commit/169ac3720dfcf2c6ad7db3821d6c0ecca6c428fd))
+
 ## 0.1.0 (2026-12-14)
 
 
