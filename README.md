@@ -34,7 +34,7 @@ What works today:
 - **Window material**: Mica behind the terminal, sidebar and title bar on composited Linux, with an opaque fallback where the compositor cannot blur. It is always on; there is no setting.
 - **Clipboard**: programs may write the clipboard (OSC 52); reading it is off until `clipboard_read = true`, so a program cannot copy out what you had copied elsewhere without a prompt.
 - **Cursor shape**: `cursor_style` picks the default cursor — `block`, `bar` (the text caret) or `underline` — and hot-switches live terminals without restarting them. Programs can still request their own shape at runtime.
-- **Window and sidebar size remembered** between runs (the sidebar width persists with the window frame); position is not, because Wayland does not let an app place its own windows.
+- **Window and sidebar size remembered** between runs: the main window restores its saved size, and new windows start at the live size of the previously active window (the saved size is used at startup and when no live frame is available yet); the sidebar width persists with the window frame. Position is not stored, because Wayland does not let an app place its own windows.
 
 ## Requirements
 

@@ -155,8 +155,10 @@ func (a *App) detachTabToNewWindow(tab *Tab, fromWS *Workspace) bool {
 	var newWS *Workspace
 	open := a.openWindowFn
 	if open == nil {
-		open = func(_ *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
-			return a.openWindow(content)
+		// A detached window takes the source window's live size: it is the
+		// window the tab is being dragged out of.
+		open = func(fromWS *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
+			return a.openWindow(fromWS, content)
 		}
 	}
 	win := open(fromWS, func(wx *core.Scope) core.Node {
