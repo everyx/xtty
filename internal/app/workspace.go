@@ -249,8 +249,14 @@ func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspa
 		})
 	})
 	// A window resize shows the active terminal's size, then lets it go.
+	// The first run records the opening size; it is not a resize.
+	seenWindowSize := false
 	cx.Effect(func() {
 		_ = cx.Env().Window()
+		if !seenWindowSize {
+			seenWindowSize = true
+			return
+		}
 		cx.Untrack(func() { w.showSizeHUD() })
 	})
 	// The folded bar fades in on hover and out when the pointer leaves or the
