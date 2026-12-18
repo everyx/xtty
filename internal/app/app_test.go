@@ -430,6 +430,34 @@ func TestSizeHUDShowsGridSize(t *testing.T) {
 	}
 }
 
+// TestSizeHUDHiddenOnFirstOpen checks the grid-size pill is a resize
+// affordance: it stays hidden when a window first opens and appears only
+// after an actual window resize.
+func TestSizeHUDHiddenOnFirstOpen(t *testing.T) {
+	app, a := startWithWindows(t, config.Default())
+	if got := a.ws.hudText.Get(); got != "" {
+		t.Fatalf("size pill showed on first open: %q", got)
+	}
+	if app.Exists("id:size-hud") {
+		t.Fatal("size pill view exists on first open")
+	}
+	app.Post(func() { a.newWindow() })
+	app.Settle()
+	if got := len(a.workspaces); got != 2 {
+		t.Fatalf("workspaces = %d after opening a second window, want 2", got)
+	}
+	for i, ws := range a.workspaces {
+		if got := ws.hudText.Get(); got != "" {
+			t.Fatalf("window %d showed size pill on first open: %q", i, got)
+		}
+	}
+	app.Resize(1200, 800)
+	app.Settle()
+	if got := a.ws.hudText.Get(); got == "" {
+		t.Fatal("size pill did not show after a window resize")
+	}
+}
+
 // TestTabLabelFallbacks checks the tab's name chain: title, then the
 // directory's name, then the shell's, then the key.
 func TestTabLabelFallbacks(t *testing.T) {
