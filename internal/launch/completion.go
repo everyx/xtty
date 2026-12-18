@@ -1,0 +1,47 @@
+package launch
+
+import (
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/spf13/cobra"
+)
+
+// Completion returns the generated completion script for shell.
+func Completion(shell string) (string, error) {
+	if !validShell(shell) {
+		return "", fmt.Errorf("unsupported shell %q (use %s)", shell, strings.Join(completionShells, ", "))
+	}
+	root, _ := newCommand()
+	var b strings.Builder
+	if err := writeCompletion(root, shell, &b); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+// HandleCLI handles Cobra's completion commands before nsgo.Run: the
+// `completion` subcommand and the hidden `__complete` / `__completeNoDesc`
+// commands called by generated scripts. It reports whether args were handled;
+// bad arguments return an error without writing to stdout.
+func HandleCLI(args []string, stdout, stderr io.Writer) (handled bool, err error) {
+	if len(args) == 0 {
+		return false, nil
+	}
+	switch args[0] {
+	case "completion", "help", "-h", "--help", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
+	default:
+		if !wantsHelp(args) {
+			return false, nil
+		}
+	}
+	root, _ := newCommand()
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	root.SetArgs(normalizeLegacyFlags(args))
+	if err := root.Execute(); err != nil {
+		return true, err
+	}
+	return true, nil
+}

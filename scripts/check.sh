@@ -1,15 +1,81 @@
 #!/usr/bin/env bash
 # Check everything xtty ships, the way CI does: formatting, vet, the Go tests
-# (with the race detector), NSGo's per-target check, then the release build
-# and its Linux packages.
+# (with the race detector), shell completions, NSGo's per-target check, then
+# the release build and its Linux packages.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+repo_root=$(pwd -P)
 
 targets="${TARGETS:-linux_x64,linux_arm64}"
 skip_build="${SKIP_BUILD:-0}"
+completion_tmp=$(mktemp -d)
+trap 'rm -rf "$completion_tmp"' EXIT
+
+completion_paths=(
+  "usr/share/bash-completion/completions/xtty.bash"
+  "usr/share/zsh/site-functions/_xtty"
+  "usr/share/fish/vendor_completions.d/xtty.fish"
+)
+expected_tree=$(printf '%s\n' \
+  bash-completion \
+  bash-completion/completions \
+  bash-completion/completions/xtty.bash \
+  fish \
+  fish/vendor_completions.d \
+  fish/vendor_completions.d/xtty.fish \
+  zsh \
+  zsh/site-functions \
+  zsh/site-functions/_xtty | LC_ALL=C sort)
+
+assert_completions_tree() {
+  local dir=$1 path mode actual
+  if [ ! -d "$dir" ]; then
+    echo "completions tree missing: $dir" >&2
+    exit 1
+  fi
+  mode=$(stat -c '%a' "$dir")
+  if [ "$mode" != 755 ]; then
+    echo "completion root $dir has mode $mode, want 755" >&2
+    exit 1
+  fi
+  actual=$(cd -- "$dir" && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
+  if [ "$actual" != "$expected_tree" ]; then
+    echo "unexpected completion tree in $dir:" >&2
+    echo "$actual" >&2
+    exit 1
+  fi
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    mode=$(stat -c '%a' "$dir/$path")
+    if [ -d "$dir/$path" ]; then
+      if [ "$mode" != 755 ]; then
+        echo "completion directory $dir/$path has mode $mode, want 755" >&2
+        exit 1
+      fi
+    elif [ "$mode" != 644 ] || [ ! -s "$dir/$path" ]; then
+      echo "completion file $dir/$path has mode $mode or is empty, want 644 non-empty" >&2
+      exit 1
+    fi
+  done <<<"$expected_tree"
+}
+
+assert_members() {
+  local label=$1 members=$2 path
+  for path in "${completion_paths[@]}"; do
+    if ! grep -Fxq -- "$path" <<<"$members"; then
+      echo "$label is missing $path" >&2
+      exit 1
+    fi
+  done
+}
 
 echo "== icon =="
 ./scripts/icon.sh
+
+echo "== shell syntax =="
+for f in scripts/*.sh packaging/arch/PKGBUILD; do
+  bash -n "$f"
+done
 
 echo "== gofmt =="
 unformatted="$(gofmt -l main.go internal)"
@@ -25,6 +91,31 @@ go vet . ./internal/...
 echo "== go test -race =="
 go test -race . ./internal/...
 
+echo "== completions (headless) =="
+for shell in bash zsh fish; do
+  env -u DISPLAY -u WAYLAND_DISPLAY CGO_ENABLED=0 go run . completion "$shell" > "$completion_tmp/$shell"
+  if [ ! -s "$completion_tmp/$shell" ]; then
+    echo "xtty completion $shell produced no output" >&2
+    exit 1
+  fi
+done
+env -u DISPLAY -u WAYLAND_DISPLAY CGO_ENABLED=0 go run . __complete "" > "$completion_tmp/complete" 2>/dev/null
+if ! grep -q '^completion' "$completion_tmp/complete"; then
+  echo "xtty __complete did not return the completion subcommand" >&2
+  exit 1
+fi
+
+echo "== completions script =="
+./scripts/completions.sh "$completion_tmp/share"
+./scripts/completions.sh "$completion_tmp/share"
+assert_completions_tree "$completion_tmp/share"
+mkdir -p "$completion_tmp/stale/zsh/site-functions"
+touch "$completion_tmp/stale/zsh/site-functions/old"
+if ./scripts/completions.sh "$completion_tmp/stale" >/dev/null 2>&1; then
+  echo "completions.sh replaced unexpected existing contents" >&2
+  exit 1
+fi
+
 echo "== nsgo check ($targets) =="
 go tool nsgo check -target "$targets"
 
@@ -36,6 +127,47 @@ fi
 echo "== nsgo build =="
 rm -rf dist
 ./scripts/build.sh -target "$targets"
+assert_completions_tree build/share
+
+built_arch=x64
+case "$(uname -m)" in
+  aarch64 | arm64) built_arch=arm64 ;;
+esac
+built_bin=$(ls dist/xtty-*-linux_"$built_arch"/xtty 2>/dev/null | head -n 1 || true)
+if [ -z "$built_bin" ] || [ ! -x "$built_bin" ]; then
+  echo "built binary for linux_$built_arch not found under dist" >&2
+  exit 1
+fi
+for shell in bash zsh fish; do
+  env -u DISPLAY -u WAYLAND_DISPLAY "$built_bin" completion "$shell" > "$completion_tmp/built-$shell"
+  if [ ! -s "$completion_tmp/built-$shell" ]; then
+    echo "built binary produced no $shell completion output" >&2
+    exit 1
+  fi
+done
+env -u DISPLAY -u WAYLAND_DISPLAY "$built_bin" __complete "" > "$completion_tmp/built-complete" 2>/dev/null
+if ! grep -q '^completion' "$completion_tmp/built-complete"; then
+  echo "built binary __complete did not return the completion subcommand" >&2
+  exit 1
+fi
+
+if command -v fish >/dev/null 2>&1; then
+  echo "== fish completion runtime =="
+  fish_bin_dir=$(cd -- "$(dirname -- "$built_bin")" && pwd -P)
+  fish_script="$repo_root/build/share/fish/vendor_completions.d/xtty.fish"
+  mkdir -p "$completion_tmp/fish-runtime/dir with space"
+  touch "$completion_tmp/fish-runtime/file.txt"
+  fish_out=$(cd "$completion_tmp/fish-runtime" && env -u DISPLAY -u WAYLAND_DISPLAY PATH="$fish_bin_dir:$PATH" XTTY_FISH_SCRIPT="$fish_script" fish --no-config -c 'source "$XTTY_FISH_SCRIPT"; complete -C "xtty "')
+  if ! grep -q '^completion' <<<"$fish_out"; then
+    echo "fish completion did not list the completion subcommand: $fish_out" >&2
+    exit 1
+  fi
+  fish_dirs=$(cd "$completion_tmp/fish-runtime" && env -u DISPLAY -u WAYLAND_DISPLAY PATH="$fish_bin_dir:$PATH" XTTY_FISH_SCRIPT="$fish_script" fish --no-config -c 'source "$XTTY_FISH_SCRIPT"; complete -C "xtty --working-directory "')
+  if ! grep -Fxq 'dir with space/' <<<"$fish_dirs" || grep -q 'file.txt' <<<"$fish_dirs"; then
+    echo "fish directory completion = $fish_dirs" >&2
+    exit 1
+  fi
+fi
 
 echo "== installers =="
 shopt -s nullglob
@@ -53,4 +185,90 @@ for target in ${targets//,/ }; do
     fi
     echo "${matches[0]}"
   done
+
+  deb=$(ls dist/releases/*-"$arch".deb)
+  deb_members=$(ar p "$deb" data.tar.gz | tar tzf - | sed 's#^\./##')
+  assert_members "$deb" "$deb_members"
+
+  arch_pkg=$(ls dist/releases/*-"$arch".pkg.tar.gz)
+  arch_members=$(tar tzf "$arch_pkg" | sed 's#^\./##')
+  assert_members "$arch_pkg" "$arch_members"
+
+  appimage=$(ls dist/releases/*-"$arch".AppImage)
+  if command -v unsquashfs >/dev/null 2>&1; then
+    offset=""
+    while IFS= read -r off; do
+      [ -n "$off" ] || continue
+      major=$(od -An -tu2 -j $((off + 28)) -N2 "$appimage" 2>/dev/null | tr -d '[:space:]')
+      minor=$(od -An -tu2 -j $((off + 30)) -N2 "$appimage" 2>/dev/null | tr -d '[:space:]')
+      block_log=$(od -An -tu2 -j $((off + 22)) -N2 "$appimage" 2>/dev/null | tr -d '[:space:]')
+      block_size=$(od -An -tu4 -j $((off + 12)) -N4 "$appimage" 2>/dev/null | tr -d '[:space:]')
+      compression=$(od -An -tu2 -j $((off + 20)) -N2 "$appimage" 2>/dev/null | tr -d '[:space:]')
+      if [ "$major" = 4 ] && [ "$minor" = 0 ] &&
+        [ "${block_log:-0}" -ge 12 ] && [ "${block_log:-0}" -le 20 ] &&
+        [ "${block_size:-0}" -eq $((1 << ${block_log:-0})) ] &&
+        [ "${compression:-0}" -ge 1 ] && [ "${compression:-0}" -le 6 ]; then
+        offset=$off
+        break
+      fi
+    done < <(grep -Fabo hsqs "$appimage" | cut -d: -f1 || true)
+    if [ -z "$offset" ]; then
+      echo "$appimage: no valid SquashFS 4 superblock found" >&2
+      exit 1
+    fi
+    appimage_members=$(unsquashfs -ll -o "$offset" "$appimage" | awk '{print $NF}' | sed 's#^squashfs-root/##')
+    if [ -z "$appimage_members" ]; then
+      echo "$appimage: unsquashfs returned no members" >&2
+      exit 1
+    fi
+    assert_members "$appimage" "$appimage_members"
+  else
+    echo "warning: unsquashfs missing; skipping AppImage completion check" >&2
+  fi
 done
+
+if command -v makepkg >/dev/null 2>&1; then
+  echo "== makepkg smoke =="
+  pkg_smoke="$completion_tmp/makepkg"
+  mkdir -p "$pkg_smoke/src/xtty" "$pkg_smoke/build"
+  tar -C "$repo_root" --exclude=.git --exclude=dist --exclude=build -cf - . |
+    tar -C "$pkg_smoke/src/xtty" -xf -
+  tar -C "$pkg_smoke/src" -czf "$pkg_smoke/build/xtty-local.tar.gz" xtty
+  sed \
+    -e 's|^source=.*|source=("xtty-local.tar.gz")|' \
+    -e "s|^sha256sums=.*|sha256sums=('SKIP')|" \
+    packaging/arch/PKGBUILD > "$pkg_smoke/build/PKGBUILD"
+  sed -i '/^pkgver() {/,/^}/d' "$pkg_smoke/build/PKGBUILD"
+  (cd "$pkg_smoke/build" && GOMODCACHE="$(go env GOMODCACHE)" makepkg --nodeps --noconfirm --skipinteg >/dev/null)
+  pkg_archive=$(ls "$pkg_smoke/build"/xtty-git-*.pkg.tar.* | head -n 1)
+  if [ -z "$pkg_archive" ]; then
+    echo "makepkg produced no package" >&2
+    exit 1
+  fi
+  pkg_listing=$(bsdtar -tvf "$pkg_archive" 2>/dev/null || tar -tvf "$pkg_archive")
+  pkg_members=$(printf '%s\n' "$pkg_listing" | awk '{print $NF}' | sed -e 's#^\./##' -e 's#/$##')
+  assert_members "$pkg_archive" "$pkg_members"
+  expected_pkg_tree=$(printf '%s\n' "$expected_tree" | sed 's#^#usr/share/#' | LC_ALL=C sort)
+  actual_pkg_tree=$(printf '%s\n' "$pkg_members" | grep -E '^usr/share/(bash-completion|zsh|fish)(/|$)' | LC_ALL=C sort || true)
+  if [ "$actual_pkg_tree" != "$expected_pkg_tree" ]; then
+    echo "$pkg_archive: unexpected completion tree under usr/share:" >&2
+    echo "$actual_pkg_tree" >&2
+    exit 1
+  fi
+  for path in "${completion_paths[@]}"; do
+    mode=$(printf '%s\n' "$pkg_listing" | awk -v p="$path" '$NF==p || $NF=="./"p {print $1}')
+    if [[ "$mode" != -rw-r--r--* ]]; then
+      echo "$pkg_archive: $path mode $mode, want 644" >&2
+      exit 1
+    fi
+  done
+  for path in usr/share usr/share/bash-completion usr/share/bash-completion/completions \
+    usr/share/zsh usr/share/zsh/site-functions \
+    usr/share/fish usr/share/fish/vendor_completions.d; do
+    mode=$(printf '%s\n' "$pkg_listing" | awk -v p="$path" '$NF==p || $NF=="./"p || $NF==p"/" || $NF=="./"p"/" {print $1}')
+    if [[ "$mode" != drwxr-xr-x* ]]; then
+      echo "$pkg_archive: $path mode $mode, want 755 directory" >&2
+      exit 1
+    fi
+  done
+fi

@@ -5,7 +5,6 @@ package launch
 import (
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -46,32 +45,22 @@ type Request struct {
 // reopen path stays untouched. Directories are expanded (~) and validated
 // against the launching process's cwd before the payload is handed off.
 func Parse(args []string) (req Request, ok bool, err error) {
-	fs := flag.NewFlagSet("xtty", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	var dir string
-	var newTab, newWindow bool
-	fs.StringVar(&dir, "working-directory", "", "open the terminal in DIR")
-	fs.StringVar(&dir, "d", "", "open the terminal in DIR")
-	fs.BoolVar(&newTab, "new-tab", false, "open a new tab in the last-used window")
-	fs.BoolVar(&newWindow, "new-window", false, "open a new window")
-	if err := fs.Parse(args); err != nil {
+	root, f := newCommand()
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	if err := root.ParseFlags(normalizeLegacyFlags(args)); err != nil {
 		return Request{}, false, err
 	}
-	if fs.NArg() > 0 {
-		return Request{}, false, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	if root.Flags().NArg() > 0 {
+		return Request{}, false, fmt.Errorf("unexpected argument %q", root.Flags().Arg(0))
 	}
-	if newTab && newWindow {
+	if f.newTab && f.newWindow {
 		return Request{}, false, errors.New("--new-tab and --new-window are mutually exclusive")
 	}
-	dirSet := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "d" || f.Name == "working-directory" {
-			dirSet = true
-		}
-	})
-	if dirSet && dir == "" {
+	if root.Flags().Changed(flagWorkingDirectory) && f.dir == "" {
 		return Request{}, false, errors.New("--working-directory needs a directory")
 	}
+	dir := f.dir
 	if dir != "" {
 		abs, err := resolveDir(dir)
 		if err != nil {
@@ -81,9 +70,9 @@ func Parse(args []string) (req Request, ok bool, err error) {
 	}
 	action := ActionDefault
 	switch {
-	case newTab:
+	case f.newTab:
 		action = ActionNewTab
-	case newWindow:
+	case f.newWindow:
 		action = ActionNewWindow
 	}
 	req = Request{Dir: dir, Action: action}
@@ -91,6 +80,65 @@ func Parse(args []string) (req Request, ok bool, err error) {
 		return Request{}, false, nil
 	}
 	return req, true, nil
+}
+
+// normalizeLegacyFlags keeps the stdlib flag forms that pflag does not
+// accept: single-dash long flags and --d for the -d shorthand. Each rewrite
+// skips the value of a separate-argument flag so a directory literally named
+// like a flag is not changed.
+func normalizeLegacyFlags(args []string) []string {
+	out := append([]string(nil), args...)
+	for i := 0; i < len(out); i++ {
+		arg := out[i]
+		if arg == "--" {
+			break
+		}
+		switch {
+		case arg == "-d" || arg == "--working-directory" || arg == "-working-directory" || arg == "--d":
+			if arg == "-working-directory" {
+				out[i] = "--working-directory"
+			} else if arg == "--d" {
+				out[i] = "-d"
+			}
+			if i+1 < len(out) {
+				i++
+			}
+		case arg == "-new-tab":
+			out[i] = "--new-tab"
+		case arg == "-new-window":
+			out[i] = "--new-window"
+		case strings.HasPrefix(arg, "-working-directory="):
+			out[i] = "--" + arg[1:]
+		case strings.HasPrefix(arg, "-new-tab="):
+			out[i] = "--" + arg[1:]
+		case strings.HasPrefix(arg, "-new-window="):
+			out[i] = "--" + arg[1:]
+		case strings.HasPrefix(arg, "--d="):
+			out[i] = "--working-directory=" + strings.TrimPrefix(arg, "--d=")
+		}
+	}
+	return out
+}
+
+// wantsHelp reports whether a help flag appears as an option (not as a value
+// of -d/--working-directory and not after --), so help works before nsgo.Run
+// even when flags precede it.
+func wantsHelp(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return false
+		}
+		switch arg {
+		case "-h", "--help":
+			return true
+		case "-d", "--working-directory", "-working-directory", "--d":
+			if i+1 < len(args) {
+				i++
+			}
+		}
+	}
+	return false
 }
 
 func resolveDir(path string) (string, error) {
