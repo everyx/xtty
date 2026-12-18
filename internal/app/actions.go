@@ -9,9 +9,15 @@ import (
 	"xtty/internal/i18n"
 )
 
-// newTab opens a terminal in a new tab of the window, in the active one's
-// directory.
-func (a *App) newTab(w *Workspace) { a.addTab(w, "") }
+// newTabAfterActive opens a terminal in a new tab immediately after the
+// active tab, in the active one's directory. UI actions use this; launches
+// without a current-tab context use addTab, which appends.
+func (a *App) newTabAfterActive(w *Workspace) {
+	if w == nil {
+		return
+	}
+	w.newTabAfterActive(a.cfgValue, w.activeDir())
+}
 
 // addTab opens a terminal in a new tab of w in dir, or the window's active
 // directory when dir is empty.
