@@ -39,7 +39,6 @@
 - Linux（唯一支持的平台）
 - Go 1.27.5 或更新版本
 - GTK 4.14+、Pango 与 Cairo（NSGo 的 Linux 后端）
-- 从源码构建需要 `rsvg-convert`（来自 `librsvg2-bin`）
 
 `go tool nsgo build` 生成的 `.deb`、Arch 包与 `.AppImage` 自带 `libghostty-vt`，目标机器不需要 Go 工具链。
 
@@ -53,7 +52,7 @@ go run .                  # 从源码直接构建运行
 
 `./scripts/build.sh` 会为 `nsgo.yaml` 中的每个目标，在 `dist/releases/` 下生成 `.deb`、Arch 的 `.pkg.tar.gz` 与 `.AppImage`。首次运行会写入一份带注释的默认配置文件。
 
-应用图标是 `assets/Icon.svg`；NSGo 打包的是 PNG，所以脚本在 `nsgo dev` 或 `nsgo build` 前用 `rsvg-convert` 生成 `build/Icon.png`（已 gitignore）。Debian/Ubuntu 上先装 `librsvg2-bin`。
+应用图标是 `assets/Icon.svg`；NSGo 打包的是 PNG，所以 `go generate .`（脚本会在 `nsgo dev` 或 `nsgo build` 前自动执行）用 NSGo 的纯 Go `image/svg` 包生成 `build/Icon.png`（已 gitignore），不需要外部 SVG 工具。
 
 ## 命令行
 
@@ -125,7 +124,7 @@ cursor_style = "block"  # 默认光标形状："block"、"bar" 或 "underline"
 SKIP_BUILD=1 ./scripts/check.sh    # 跳过打包
 ```
 
-检查链是 `gofmt`、`go vet . ./internal/...`、`go test -race . ./internal/...`、`go tool nsgo check -target linux_x64,linux_arm64`，然后 `./scripts/build.sh` 并确认每种 Linux 安装包都生成。`.github/workflows/ci.yml` 在 `xvfb-run` 下跑同一条链。
+检查链是 `gofmt`、`go vet ./...`、`go test -race ./...`、`go tool nsgo check -target linux_x64,linux_arm64`，然后 `./scripts/build.sh` 并确认每种 Linux 安装包都生成。`.github/workflows/ci.yml` 在 `xvfb-run` 下跑同一条链。
 
 UI 测试通过 NSGo 的测试框架无头运行（`internal/app/app_test.go`）。想在不打扰桌面的情况下冒烟真实窗口：
 
