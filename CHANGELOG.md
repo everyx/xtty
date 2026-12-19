@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/everyx/xtty/compare/v0.2.0...v0.2.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** upgrade NSGo to v0.7.1-nightly.20261218 ([04c0a9e](https://github.com/everyx/xtty/commit/04c0a9efacce6806ab6d864b0cf1a0093fec2c0c))
+* **hud:** report post-layout grid and announce size pill ([d3961d7](https://github.com/everyx/xtty/commit/d3961d7a5c72933046a827fd79a891a878af5c2c))
+
 ## [0.2.0](https://github.com/everyx/xtty/compare/v0.1.0...v0.2.0) (2026-12-18)
 
 
