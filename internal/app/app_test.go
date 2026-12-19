@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -441,6 +442,9 @@ func TestSizeHUDHiddenOnFirstOpen(t *testing.T) {
 	if app.Exists("id:size-hud") {
 		t.Fatal("size pill view exists on first open")
 	}
+	if len(app.Announced) != 0 {
+		t.Fatalf("first open announced %q, want none", app.Announced)
+	}
 	app.Post(func() { a.newWindow() })
 	app.Settle()
 	if got := len(a.workspaces); got != 2 {
@@ -451,10 +455,204 @@ func TestSizeHUDHiddenOnFirstOpen(t *testing.T) {
 			t.Fatalf("window %d showed size pill on first open: %q", i, got)
 		}
 	}
+	if len(app.Announced) != 0 {
+		t.Fatalf("new window first open announced %q, want none", app.Announced)
+	}
 	app.Resize(1200, 800)
 	app.Settle()
-	if got := a.ws.hudText.Get(); got == "" {
-		t.Fatal("size pill did not show after a window resize")
+	want := testGridText(t, a, "term-1")
+	if got := a.ws.hudText.Get(); got != want {
+		t.Fatalf("size pill after window resize = %q, want %q", got, want)
+	}
+	if !testAnnounced(app, want) {
+		t.Fatalf("window resize announced %q, want %q", app.Announced, want)
+	}
+}
+
+// testGridText is the active grid formatted the way the size pill shows it.
+func testGridText(t *testing.T, a *App, panel string) string {
+	t.Helper()
+	ts, ok := a.Terminal(panel)
+	if !ok || ts.Term() == nil {
+		t.Fatalf("terminal %q is not running", panel)
+	}
+	cols, rows := ts.Term().Size()
+	return fmt.Sprintf("%d×%d", cols, rows)
+}
+
+// testAnnounced reports whether a screen-reader announcement matched want.
+func testAnnounced(app *nsgotest.App, want string) bool {
+	for _, got := range app.Announced {
+		if got == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestSidebarSizeHUDAnimated checks animated sidebar toggles flash the
+// settled post-draw grid on hide and show and announce it to screen readers.
+func TestSidebarSizeHUDAnimated(t *testing.T) {
+	app, a := start(t, config.Default())
+	app.Settle()
+	a.ws.scope.Post(func() { a.ws.collapsed.Set(true) })
+	app.Settle()
+	app.Advance(300 * time.Millisecond)
+	app.Settle()
+	if a.ws.sliding.Get() || a.ws.sizeHUDPending {
+		t.Fatalf("after hidden slide: sliding=%v pending=%v, want settled", a.ws.sliding.Get(), a.ws.sizeHUDPending)
+	}
+	hidden := testGridText(t, a, "term-1")
+	if got := a.ws.hudText.Get(); got != hidden {
+		t.Fatalf("hidden sidebar HUD = %q, want %q", got, hidden)
+	}
+	if !testAnnounced(app, hidden) {
+		t.Fatalf("hidden sidebar announced %q, want %q", app.Announced, hidden)
+	}
+
+	a.ws.scope.Post(func() { a.ws.collapsed.Set(false) })
+	app.Settle()
+	app.Advance(300 * time.Millisecond)
+	app.Settle()
+	if a.ws.sliding.Get() || a.ws.sizeHUDPending {
+		t.Fatalf("after shown slide: sliding=%v pending=%v, want settled", a.ws.sliding.Get(), a.ws.sizeHUDPending)
+	}
+	shown := testGridText(t, a, "term-1")
+	if shown == hidden {
+		t.Fatalf("terminal grid stayed %q after showing the sidebar", shown)
+	}
+	if got := a.ws.hudText.Get(); got != shown {
+		t.Fatalf("shown sidebar HUD = %q, want %q", got, shown)
+	}
+	if !testAnnounced(app, shown) {
+		t.Fatalf("shown sidebar announced %q, want %q", app.Announced, shown)
+	}
+}
+
+// TestSidebarSizeHUDReducedMotion checks the instant sidebar toggle reports
+// the new grid after layout, not the pre-toggle value.
+func TestSidebarSizeHUDReducedMotion(t *testing.T) {
+	app, a := start(t, config.Default(), nsgotest.Environment(core.Environment{
+		Idiom: core.IdiomDesktop, ReduceMotion: true}))
+	app.Settle()
+	a.ws.scope.Post(func() { a.ws.collapsed.Set(true) })
+	app.Settle()
+	if a.ws.sizeHUDPending {
+		t.Fatal("reduced-motion hide left a pending HUD")
+	}
+	hidden := testGridText(t, a, "term-1")
+	if got := a.ws.hudText.Get(); got != hidden {
+		t.Fatalf("reduced-motion hidden HUD = %q, want %q", got, hidden)
+	}
+	if !testAnnounced(app, hidden) {
+		t.Fatalf("reduced-motion hide announced %q, want %q", app.Announced, hidden)
+	}
+
+	a.ws.scope.Post(func() { a.ws.collapsed.Set(false) })
+	app.Settle()
+	if a.ws.sizeHUDPending {
+		t.Fatal("reduced-motion show left a pending HUD")
+	}
+	shown := testGridText(t, a, "term-1")
+	if shown == hidden {
+		t.Fatalf("terminal grid stayed %q after showing the sidebar", shown)
+	}
+	if got := a.ws.hudText.Get(); got != shown {
+		t.Fatalf("reduced-motion shown HUD = %q, want %q", got, shown)
+	}
+	if !testAnnounced(app, shown) {
+		t.Fatalf("reduced-motion show announced %q, want %q", app.Announced, shown)
+	}
+}
+
+// TestSidebarSizeHUDRapidReversal checks quick hide/show toggles that end
+// at the starting grid do not flash or announce, and leave no slide state
+// stuck, both before and during the animation.
+func TestSidebarSizeHUDRapidReversal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wait time.Duration
+	}{
+		{"before first frame", 0},
+		{"mid slide", 80 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, a := start(t, config.Default())
+			app.Settle()
+			before := testGridText(t, a, "term-1")
+			a.ws.scope.Post(func() { a.ws.collapsed.Set(true) })
+			app.Settle()
+			if tc.wait > 0 {
+				app.Advance(tc.wait)
+				app.Settle()
+			}
+			a.ws.scope.Post(func() { a.ws.collapsed.Set(false) })
+			app.Settle()
+			app.Advance(500 * time.Millisecond)
+			app.Settle()
+			if a.ws.sliding.Get() || a.ws.sizeHUDPending {
+				t.Fatalf("after reversal: sliding=%v pending=%v, want settled", a.ws.sliding.Get(), a.ws.sizeHUDPending)
+			}
+			if after := testGridText(t, a, "term-1"); after != before {
+				t.Fatalf("grid after reversal = %q, want %q", after, before)
+			}
+			if got := a.ws.hudText.Get(); got != "" {
+				t.Fatalf("reversal flashed size HUD %q, want none", got)
+			}
+			if len(app.Announced) != 0 {
+				t.Fatalf("reversal announced %q, want none", app.Announced)
+			}
+		})
+	}
+}
+
+// TestSidebarSizeHUDDuringWindowResize checks a window resize while a
+// sidebar slide is in flight still reports the final grid once the slide
+// and layout settle.
+func TestSidebarSizeHUDDuringWindowResize(t *testing.T) {
+	app, a := start(t, config.Default())
+	app.Settle()
+	a.ws.scope.Post(func() { a.ws.collapsed.Set(true) })
+	app.Settle()
+	app.Advance(80 * time.Millisecond)
+	app.Settle()
+	app.Resize(1200, 800)
+	app.Settle()
+	app.Advance(500 * time.Millisecond)
+	app.Settle()
+	if a.ws.sliding.Get() || a.ws.sizeHUDPending {
+		t.Fatalf("after slide+resize: sliding=%v pending=%v, want settled", a.ws.sliding.Get(), a.ws.sizeHUDPending)
+	}
+	want := testGridText(t, a, "term-1")
+	if got := a.ws.hudText.Get(); got != want {
+		t.Fatalf("slide+resize HUD = %q, want %q", got, want)
+	}
+	if !testAnnounced(app, want) {
+		t.Fatalf("slide+resize announced %q, want %q", app.Announced, want)
+	}
+}
+
+// TestSidebarSizeHUDTabSwitchMidSlide checks switching tabs during a slide
+// drops the old panel's pending size flash instead of announcing it.
+func TestSidebarSizeHUDTabSwitchMidSlide(t *testing.T) {
+	app, a := start(t, config.Default())
+	app.Settle()
+	a.ws.scope.Post(func() { a.ws.collapsed.Set(true) })
+	app.Settle()
+	app.Advance(80 * time.Millisecond)
+	app.Settle()
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
+	app.Settle()
+	app.Advance(500 * time.Millisecond)
+	app.Settle()
+	if a.ws.sliding.Get() || a.ws.sizeHUDPending {
+		t.Fatalf("after tab switch+slide: sliding=%v pending=%v, want settled", a.ws.sliding.Get(), a.ws.sizeHUDPending)
+	}
+	if got := a.ws.hudText.Get(); got != "" {
+		t.Fatalf("tab switch mid-slide flashed size HUD %q, want none", got)
+	}
+	if len(app.Announced) != 0 {
+		t.Fatalf("tab switch mid-slide announced %q, want none", app.Announced)
 	}
 }
 
@@ -1576,6 +1774,12 @@ func TestSidebarWidthDragAndReset(t *testing.T) {
 	if got := app.Find("id:tab-bar").WindowFrame().Size.Width; got-before != 88 {
 		t.Fatalf("tab bar grew by %v, want 88", got-before)
 	}
+	if got := a.ws.hudText.Get(); got != "" {
+		t.Fatalf("sidebar drag flashed size HUD %q, want none", got)
+	}
+	if len(app.Announced) != 0 {
+		t.Fatalf("sidebar drag announced %q, want none", app.Announced)
+	}
 	// A double click on the handle puts the default width back.
 	for range 2 {
 		app.MouseDownAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
@@ -1584,6 +1788,12 @@ func TestSidebarWidthDragAndReset(t *testing.T) {
 	app.Settle()
 	if got := a.ws.barWidthSig.Get(); got != tabBarWidth {
 		t.Fatalf("after double click width = %v, want %v", got, core.Points(tabBarWidth))
+	}
+	if got := a.ws.hudText.Get(); got != "" {
+		t.Fatalf("sidebar reset flashed size HUD %q, want none", got)
+	}
+	if len(app.Announced) != 0 {
+		t.Fatalf("sidebar reset announced %q, want none", app.Announced)
 	}
 }
 
@@ -2226,6 +2436,9 @@ func TestDividerHUDShowsShares(t *testing.T) {
 	if got := a.ws.hudText.Get(); got != "42% · 58%" {
 		t.Fatalf("hud text = %q, want 42%% · 58%%", got)
 	}
+	if len(app.Announced) != 0 {
+		t.Fatalf("divider shares announced %q, want none", app.Announced)
+	}
 	// The pill sits at the window's centre.
 	hud := app.Find("id:size-hud").WindowFrame()
 	area := app.Find("id:terminal-area").WindowFrame()
@@ -2238,6 +2451,18 @@ func TestDividerHUDShowsShares(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool { return a.ws.hudText.Get() == "" })
 	if got := a.ws.hudText.Get(); got != "" {
 		t.Fatalf("hud text after linger = %q, want empty", got)
+	}
+	if len(app.Announced) != 0 {
+		t.Fatalf("divider end announced %q, want none", app.Announced)
+	}
+	// A dock-edge drag has no share pair and must not flash a size HUD.
+	a.ws.onDividerDrag(dock.DividerDrag{ID: 0, Index: 0, Sizes: []core.Points{500}, Phase: core.GestureChanged})
+	app.Settle()
+	if got := a.ws.hudText.Get(); got != "" {
+		t.Fatalf("dock-edge drag flashed %q, want none", got)
+	}
+	if len(app.Announced) != 0 {
+		t.Fatalf("dock-edge drag announced %q, want none", app.Announced)
 	}
 }
 
