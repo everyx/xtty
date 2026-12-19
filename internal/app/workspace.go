@@ -82,6 +82,16 @@ type Workspace struct {
 	// flight when a resize asks for the opposite one.
 	hudAlpha    *core.Signal[float32]
 	hudAnimStop func()
+	// sizeHUD holds a pending grid-size flash until the active terminal
+	// has drawn at its new layout: base is the grid when the resize began,
+	// panel names its terminal, and sidebar says a sidebar transition owns
+	// the request. The generation invalidates stale timers and callbacks.
+	sizeHUDGen     int
+	sizeHUDPending bool
+	sizeHUDPanel   string
+	sizeHUDBase    [2]int
+	sizeHUDSidebar bool
+	sizeHUDStop    func() bool
 	// areaFrame is the terminal area's bounds in the window, reported by
 	// OnLayout; directional focus and the divider overlays turn the
 	// layout tree into pane rects inside it.
@@ -215,7 +225,9 @@ func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspa
 	})
 	// The bar slides at the shell's pace and easing, a frame at a time as
 	// ui.SidebarShell's inset variant does: only the bar moves, so the
-	// terminal is resized once, when the slide starts or ends.
+	// terminal is resized once, when the slide starts or ends. The size
+	// pill waits for the post-draw grid and compares it with where the
+	// transition began, so a reversal that ends where it started stays quiet.
 	var stopSlide func()
 	cx.Effect(func() {
 		collapsed := w.collapsed.Get()
@@ -229,13 +241,24 @@ func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspa
 			to = 0
 		}
 		if from == to {
+			// A rapid reversal before the first animation frame cancels
+			// the slide and returns the bar to where it already was.
+			cx.Untrack(func() {
+				w.sliding.Set(false)
+				if w.sizeHUDPending && w.sizeHUDSidebar {
+					w.clearSizeHUD()
+				}
+			})
 			return
 		}
 		cx.Untrack(func() {
+			gen := w.beginSidebarSizeHUD()
 			w.topSuppressed.Set(collapsed)
 			if cx.Env().ReduceMotion() {
 				w.reveal.Set(to)
-				w.showSizeHUD()
+				if gen != 0 {
+					w.armSizeHUDFallback(gen)
+				}
 				return
 			}
 			w.sliding.Set(true)
@@ -243,7 +266,12 @@ func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspa
 				w.reveal.Set(from + (to-from)*core.Points(p))
 				if p == 1 {
 					w.sliding.Set(false)
-					w.showSizeHUD()
+					if collapsed {
+						// Hiding resized the terminal when the slide began.
+						w.finishCurrentSizeHUD()
+					} else if w.sizeHUDPending {
+						w.armSizeHUDFallback(w.sizeHUDGen)
+					}
 				}
 			})
 		})
@@ -257,7 +285,7 @@ func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspa
 			seenWindowSize = true
 			return
 		}
-		cx.Untrack(func() { w.showSizeHUD() })
+		cx.Untrack(func() { w.beginWindowSizeHUD() })
 	})
 	// The folded bar fades in on hover and out when the pointer leaves or the
 	// sidebar comes back.
@@ -451,6 +479,7 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 		if b != w.areaFrame.Get() {
 			w.areaFrame.Set(b)
 		}
+		w.onTerminalAreaLayout()
 	}, OnMouseEnter: func(core.MouseEvent) { w.topHover.Set(false) },
 		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 		Style:   core.Style{FlexGrow: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Position: core.Relative, Overflow: core.Hidden},
@@ -513,47 +542,193 @@ func (w *Workspace) sizeHUD(cx *core.Scope) core.Node {
 		}}}
 }
 
-// showSizeHUD flashes the active terminal's grid size in the centre
-// pill, hiding it again after a short pause without another resize.
-func (w *Workspace) showSizeHUD() {
+// activeGrid returns the active tab's focused panel and its current grid.
+func (w *Workspace) activeGrid() (panel string, cols, rows int, ok bool) {
 	t := w.activeTab()
 	if t == nil {
+		return "", 0, 0, false
+	}
+	panel = t.activePanel.Get()
+	ts, ok := w.app.Terminal(panel)
+	if !ok || ts.Term() == nil {
+		return panel, 0, 0, false
+	}
+	cols, rows = ts.Term().Size()
+	return panel, cols, rows, cols > 0 && rows > 0
+}
+
+// beginSidebarSizeHUD records a sidebar transition's baseline grid before
+// its layout changes. Mid-slide reversals preserve the baseline so only the
+// final settled size is compared; a different panel starts fresh.
+func (w *Workspace) beginSidebarSizeHUD() int {
+	panel, cols, rows, ok := w.activeGrid()
+	if !ok {
+		w.clearSizeHUD()
+		return 0
+	}
+	if !w.sizeHUDPending || !w.sizeHUDSidebar || w.sizeHUDPanel != panel {
+		w.sizeHUDPending = true
+		w.sizeHUDPanel = panel
+		w.sizeHUDBase = [2]int{cols, rows}
+	}
+	w.sizeHUDSidebar = true
+	w.sizeHUDGen++
+	gen := w.sizeHUDGen
+	if w.sizeHUDStop != nil {
+		w.sizeHUDStop()
+		w.sizeHUDStop = nil
+	}
+	return gen
+}
+
+// beginWindowSizeHUD starts a fresh request for an OS window resize; the
+// baseline is the grid before this frame's layout.
+func (w *Workspace) beginWindowSizeHUD() {
+	panel, cols, rows, ok := w.activeGrid()
+	if !ok {
+		w.clearSizeHUD()
 		return
 	}
-	ts, ok := w.app.Terminal(t.activePanel.Get())
+	w.sizeHUDPending = true
+	w.sizeHUDPanel = panel
+	w.sizeHUDBase = [2]int{cols, rows}
+	w.sizeHUDSidebar = false
+	w.sizeHUDGen++
+	w.armSizeHUDFallback(w.sizeHUDGen)
+}
+
+// clearSizeHUD drops a pending size pill request and cancels its fallback.
+func (w *Workspace) clearSizeHUD() {
+	w.sizeHUDPending = false
+	w.sizeHUDPanel = ""
+	w.sizeHUDSidebar = false
+	w.sizeHUDGen++
+	if w.sizeHUDStop != nil {
+		w.sizeHUDStop()
+		w.sizeHUDStop = nil
+	}
+}
+
+// armSizeHUDFallback finishes gen after a frame even when no area layout
+// arrives (for example a coalesced reduced-motion toggle whose net layout
+// did not change). While a slide runs it re-arms rather than expiring.
+func (w *Workspace) armSizeHUDFallback(gen int) {
+	if w.sizeHUDStop != nil {
+		w.sizeHUDStop()
+		w.sizeHUDStop = nil
+	}
+	if !w.sizeHUDPending || gen != w.sizeHUDGen {
+		return
+	}
+	w.scope.Run(func() {
+		w.sizeHUDStop = w.scope.AfterFunc(sizeHUDFallback, func() {
+			w.sizeHUDStop = nil
+			if !w.sizeHUDPending || gen != w.sizeHUDGen {
+				return
+			}
+			if w.sliding.Get() {
+				w.armSizeHUDFallback(gen)
+				return
+			}
+			w.finishSizeHUD(gen)
+		})
+	})
+}
+
+// finishSizeHUD settles a pending request using the post-draw grid. The
+// request clears first, and the active panel must still match, so a stale
+// request or a tab switch cannot flash or announce the wrong terminal.
+func (w *Workspace) finishSizeHUD(gen int) {
+	if !w.sizeHUDPending || gen != w.sizeHUDGen {
+		return
+	}
+	base, panel := w.sizeHUDBase, w.sizeHUDPanel
+	w.clearSizeHUD()
+	if w.hudDivider != nil || w.barDragging {
+		return
+	}
+	t := w.activeTab()
+	if t == nil || t.activePanel.Get() != panel || w.tabOfPanel(panel) != t {
+		return
+	}
+	ts, ok := w.app.Terminal(panel)
 	if !ok || ts.Term() == nil {
 		return
 	}
 	cols, rows := ts.Term().Size()
+	if cols <= 0 || rows <= 0 || [2]int{cols, rows} == base {
+		return
+	}
+	w.flashSizeHUD(cols, rows)
+}
+
+func (w *Workspace) finishCurrentSizeHUD() {
+	if w.sizeHUDPending {
+		w.finishSizeHUD(w.sizeHUDGen)
+	}
+}
+
+// onTerminalAreaLayout runs after the terminal's canvas has drawn at its
+// new layout (NSGo commits canvases before OnLayout handlers), so reading
+// the grid here gives the final size, not the previous frame's.
+func (w *Workspace) onTerminalAreaLayout() {
+	if !w.sizeHUDPending {
+		return
+	}
+	if w.barDragging {
+		w.clearSizeHUD()
+		return
+	}
+	if w.sliding.Get() {
+		return
+	}
+	w.finishCurrentSizeHUD()
+}
+
+func (w *Workspace) flashSizeHUD(cols, rows int) {
 	if cols <= 0 || rows <= 0 {
 		return
 	}
 	w.flashHUD(fmt.Sprintf("%d×%d", cols, rows), hudDwell)
 }
 
-// flashHUD shows text in the centre pill for dwell, then fades it out.
-// A newer flash (or a divider drag) supersedes it via hudGen.
-func (w *Workspace) flashHUD(text string, dwell time.Duration) {
-	w.hudDivider = nil // a size flash owns the pill now, not a divider drag
-	w.hudGen++
-	gen := w.hudGen
-	w.hudText.Set(text)
-	for _, stop := range w.hudStops {
-		stop()
+// showSizeHUD flashes the active terminal's grid size in the centre
+// pill, hiding it again after a short pause without another resize.
+func (w *Workspace) showSizeHUD() {
+	if _, cols, rows, ok := w.activeGrid(); ok {
+		w.flashSizeHUD(cols, rows)
 	}
-	w.hudStops = w.hudStops[:0]
-	w.setHUDAlpha(1, hudFadeIn, core.EaseOut)
-	w.hudStops = append(w.hudStops,
-		w.scope.AfterFunc(dwell, func() {
-			if w.hudGen == gen {
-				w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
-			}
-		}),
-		w.scope.AfterFunc(dwell+hudFadeOut+20*time.Millisecond, func() {
-			if w.hudGen == gen {
-				w.hudText.Set("")
-			}
-		}))
+}
+
+// flashHUD shows text in the centre pill for dwell, then fades it out.
+// A newer flash (or a divider drag) supersedes it via hudGen. Timers and
+// fades run owned by the workspace scope so a content rebuild cannot drop
+// them and leave the pill stuck; screen readers hear the grid size.
+func (w *Workspace) flashHUD(text string, dwell time.Duration) {
+	w.scope.Run(func() {
+		w.clearSizeHUD()
+		w.hudDivider = nil // a size flash owns the pill now, not a divider drag
+		w.hudGen++
+		gen := w.hudGen
+		w.hudText.Set(text)
+		w.scope.Announce(text)
+		for _, stop := range w.hudStops {
+			stop()
+		}
+		w.hudStops = w.hudStops[:0]
+		w.setHUDAlpha(1, hudFadeIn, core.EaseOut)
+		w.hudStops = append(w.hudStops,
+			w.scope.AfterFunc(dwell, func() {
+				if w.hudGen == gen {
+					w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
+				}
+			}),
+			w.scope.AfterFunc(dwell+hudFadeOut+20*time.Millisecond, func() {
+				if w.hudGen == gen {
+					w.hudText.Set("")
+				}
+			}))
+	})
 }
 
 // onDividerDrag shows the two neighbouring panes' live shares while a
@@ -561,57 +736,61 @@ func (w *Workspace) flashHUD(text string, dwell time.Duration) {
 // shortly after the drag ends. Dock-edge drags (ID 0) have no pair to
 // report and are ignored.
 func (w *Workspace) onDividerDrag(d dock.DividerDrag) {
-	if d.Phase == core.GestureEnded || d.Phase == core.GestureCancelled {
-		// Only the drag that showed the shares may linger them out:
-		// a dock-edge or foreign Ended must not steal the pill from
-		// an unrelated size flash.
-		if w.hudDivider == nil || w.hudDivider.ID != d.ID || w.hudDivider.Index != d.Index || w.hudDivider.Region != d.Region {
+	w.scope.Run(func() {
+		if d.Phase == core.GestureEnded || d.Phase == core.GestureCancelled {
+			// Only the drag that showed the shares may linger them out:
+			// a dock-edge or foreign Ended must not steal the pill from
+			// an unrelated size flash.
+			if w.hudDivider == nil || w.hudDivider.ID != d.ID || w.hudDivider.Index != d.Index || w.hudDivider.Region != d.Region {
+				return
+			}
+			w.clearSizeHUD()
+			w.hudDivider = nil
+			// Ended reports the final sizes, Cancelled the rolled-back
+			// ones: refresh the text from this event's own sizes so the
+			// linger never shows a stale intermediate share.
+			if text, ok := dividerShareText(d); ok {
+				w.hudText.Set(text)
+			} else if d.Phase == core.GestureCancelled {
+				w.hudText.Set("")
+				w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
+				return
+			}
+			w.hudGen++
+			gen := w.hudGen
+			for _, stop := range w.hudStops {
+				stop()
+			}
+			w.hudStops = append(w.hudStops[:0],
+				w.scope.AfterFunc(hudLinger, func() {
+					if w.hudGen == gen {
+						w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
+					}
+				}),
+				w.scope.AfterFunc(hudLinger+hudFadeOut+20*time.Millisecond, func() {
+					if w.hudGen == gen {
+						w.hudText.Set("")
+					}
+				}))
 			return
 		}
-		w.hudDivider = nil
-		// Ended reports the final sizes, Cancelled the rolled-back
-		// ones: refresh the text from this event's own sizes so the
-		// linger never shows a stale intermediate share.
-		if text, ok := dividerShareText(d); ok {
-			w.hudText.Set(text)
-		} else if d.Phase == core.GestureCancelled {
-			w.hudText.Set("")
-			w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
+		text, ok := dividerShareText(d)
+		if !ok {
 			return
 		}
+		w.clearSizeHUD()
+		dd := d
+		w.hudDivider = &dd
 		w.hudGen++
-		gen := w.hudGen
 		for _, stop := range w.hudStops {
 			stop()
 		}
-		w.hudStops = append(w.hudStops[:0],
-			w.scope.AfterFunc(hudLinger, func() {
-				if w.hudGen == gen {
-					w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
-				}
-			}),
-			w.scope.AfterFunc(hudLinger+hudFadeOut+20*time.Millisecond, func() {
-				if w.hudGen == gen {
-					w.hudText.Set("")
-				}
-			}))
-		return
-	}
-	text, ok := dividerShareText(d)
-	if !ok {
-		return
-	}
-	dd := d
-	w.hudDivider = &dd
-	w.hudGen++
-	for _, stop := range w.hudStops {
-		stop()
-	}
-	w.hudStops = w.hudStops[:0]
-	w.hudText.Set(text)
-	if w.hudAlpha.Get() < 1 {
-		w.setHUDAlpha(1, hudFadeIn, core.EaseOut)
-	}
+		w.hudStops = w.hudStops[:0]
+		w.hudText.Set(text)
+		if w.hudAlpha.Get() < 1 {
+			w.setHUDAlpha(1, hudFadeIn, core.EaseOut)
+		}
+	})
 }
 
 // dividerShareText renders the two neighbouring panes' shares of the
@@ -977,8 +1156,10 @@ const (
 	// hudLinger is how long the divider shares stay up after release.
 	hudLinger = 250 * time.Millisecond
 	hudDwell  = 900 * time.Millisecond
-	paneFade  = 120 * time.Millisecond
-	panelFade = 180 * time.Millisecond
+	// sizeHUDFallback finishes a size pill request if no layout arrives.
+	sizeHUDFallback = 100 * time.Millisecond
+	paneFade        = 120 * time.Millisecond
+	panelFade       = 180 * time.Millisecond
 )
 
 // fadeTransition is the platform-run opacity fade for a style flip (focus
@@ -1267,6 +1448,7 @@ func (w *Workspace) barResizeHandle() core.Node {
 			if ev.Button != core.MouseButtonLeft {
 				return
 			}
+			w.clearSizeHUD()
 			if ev.Clicks >= 2 {
 				w.setBarWidth(core.Points(tabBarWidth))
 				return
