@@ -106,7 +106,7 @@ func (a *App) hookClose(cx *core.Scope, ws *Workspace) {
 	}
 	cx.Effect(func() {
 		win.OnClosing(cx, func(c *core.WindowClosing) {
-			a.saveFrame(cx)
+			a.saveFrame(cx, ws)
 			if !a.mayClose(ws) {
 				return
 			}
@@ -124,7 +124,7 @@ func (a *App) hookClose(cx *core.Scope, ws *Workspace) {
 		// shells against). A single main-window registration would die
 		// with that window and leave app-level quit unconfirmed.
 		cx.OnQuitRequest(func(q *core.QuitRequest) {
-			a.saveFrame(cx)
+			a.saveFrame(cx, ws)
 			if q.Forced() || !a.mayClose(ws) {
 				return
 			}
@@ -193,6 +193,7 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 		bind("ctrl+alt+down", func() { a.focusDirection(ws, 0, 1) })
 		bind("ctrl+alt+left", func() { a.focusDirection(ws, -1, 0) })
 		bind("ctrl+alt+up", func() { a.focusDirection(ws, 0, -1) })
+		bind("f11", func() { ws.toggleFullscreen(cx) })
 	})
 }
 
@@ -200,9 +201,17 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 // back to the remembered size and then the defaults when no live frame is
 // reported.
 func (a *App) windowSizeFor(source *Workspace) (core.Points, core.Points) {
-	if source != nil && source.scope != nil {
-		if f := desktop.Frame(source.scope); f.Width > 0 && f.Height > 0 {
-			return f.Width, f.Height
+	if source != nil {
+		if source.fullscreenActive.Get() || source.fullscreenTransitionActive() {
+			if source.normalFrameOK {
+				return source.normalFrameW, source.normalFrameH
+			}
+			return a.savedWindowSize()
+		}
+		if source.scope != nil {
+			if f := desktop.Frame(source.scope); f.Width > 0 && f.Height > 0 {
+				return f.Width, f.Height
+			}
 		}
 	}
 	return a.savedWindowSize()
