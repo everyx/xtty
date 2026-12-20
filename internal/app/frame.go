@@ -76,8 +76,20 @@ func (a *App) saveBarWidth(ws *Workspace) {
 // app may still cancel the close, so the size is the one the user last saw;
 // whichever window closes last leaves the size the next launch restores, and
 // the fallback new windows use when no live frame is reported yet.
-func (a *App) saveFrame(cx *core.Scope) {
+func (a *App) saveFrame(cx *core.Scope, ws *Workspace) {
 	if a.frame == nil {
+		return
+	}
+	saved := a.frame.GetUntracked()
+	if ws != nil && (ws.fullscreenActive.Get() || ws.fullscreenTransitionActive()) {
+		if ws.normalFrameOK {
+			saved.Width, saved.Height = float64(ws.normalFrameW), float64(ws.normalFrameH)
+			saved.Maximized = ws.normalMaximized
+		} else {
+			w, h := a.savedWindowSize()
+			saved.Width, saved.Height = float64(w), float64(h)
+		}
+		_ = a.frame.Set(saved)
 		return
 	}
 	win := cx.CurrentWindow()
@@ -88,7 +100,6 @@ func (a *App) saveFrame(cx *core.Scope) {
 	if f.Width <= 0 || f.Height <= 0 {
 		return
 	}
-	saved := a.frame.GetUntracked()
 	saved.Width, saved.Height = float64(f.Width), float64(f.Height)
 	saved.Maximized = desktop.Maximized(cx)
 	_ = a.frame.Set(saved)

@@ -30,6 +30,17 @@ type tabDragGhost struct {
 	pos core.Point
 }
 
+// sidebarMode names how the sidebar is laid out and animated: at rest, as
+// the manual overlay slide, or as a fullscreen hide/restore transition.
+type sidebarMode uint8
+
+const (
+	sidebarRest sidebarMode = iota
+	sidebarManualOverlay
+	sidebarFullscreenHide
+	sidebarFullscreenReveal
+)
+
 // Workspace is one window: its tabs, the active one, and the global tab bar
 // over the active tab's split tree. Each tab has its own dock area and
 // layout, so switching tabs only switches which split tree shows.
@@ -41,11 +52,15 @@ type Workspace struct {
 	active *core.Signal[string]
 	// collapsed hides the tab bar down to a rail holding its toggle.
 	collapsed *core.Signal[bool]
-	// reveal is how much of the bar shows while it slides: 1 shown, 0 hidden.
-	// sliding says a slide is running: the bar then rides over the terminal
-	// at its final size instead of squeezing it frame by frame.
+	// reveal is how much of the bar shows while it animates: 1 shown, 0 hidden.
+	// barMode says how it is laid out: manual overlay slide, fullscreen hide
+	// overlay, or fullscreen clipped-slot reveal.
 	reveal  *core.Signal[core.Points]
-	sliding *core.Signal[bool]
+	barMode *core.Signal[sidebarMode]
+	// sidebarRef is the sidebar root, so fullscreen entry can tell whether
+	// keyboard focus was inside it.
+	sidebarRef  *core.Ref
+	titlebarRef *core.Ref
 	// searchOpen shows the search bar, which finds in the active terminal;
 	// searchText is what its field holds, and lastQuery what it searched
 	// last, so a new query starts a search and the same one moves through
@@ -84,14 +99,49 @@ type Workspace struct {
 	hudAnimStop func()
 	// sizeHUD holds a pending grid-size flash until the active terminal
 	// has drawn at its new layout: base is the grid when the resize began,
-	// panel names its terminal, and sidebar says a sidebar transition owns
-	// the request. The generation invalidates stale timers and callbacks.
-	sizeHUDGen     int
-	sizeHUDPending bool
-	sizeHUDPanel   string
-	sizeHUDBase    [2]int
-	sizeHUDSidebar bool
-	sizeHUDStop    func() bool
+	// panel names its terminal, sidebar says a sidebar transition owns the
+	// request, and transition says a fullscreen transition owns it. The
+	// generation invalidates stale timers and callbacks.
+	sizeHUDGen        int
+	sizeHUDPending    bool
+	sizeHUDPanel      string
+	sizeHUDBase       [2]int
+	sizeHUDSidebar    bool
+	sizeHUDTransition bool
+	sizeHUDStop       func() bool
+	// Fullscreen transition state. effective fullscreen (fullscreenActive)
+	// is driven by Env.FullScreen plus a pending F11 target and the live
+	// surface size; normalSurface remembers the stable normal surface size
+	// for exit settle, while normalFrame/normalMaximized remember the
+	// window frame for persistence and new-window sizing.
+	fullscreenActive  *core.Signal[bool]
+	fullscreenPending *core.Signal[bool]
+	// fullscreenReq wakes the fullscreen effect when an F11 request changes
+	// its expected target while pending remains true.
+	fullscreenReq      *core.Signal[int]
+	fullscreenBusy     *core.Signal[bool]
+	fullscreenExpected bool
+	fullscreenSurface  core.Size
+	fullscreenTimer    func() bool
+	fullscreenGen      int
+	fullscreenSeenBusy bool
+	normalSurface      core.Size
+	normalSurfaceOK    bool
+	normalFrameW       core.Points
+	normalFrameH       core.Points
+	normalMaximized    bool
+	normalFrameOK      bool
+	normalPendingOK    bool
+	normalPendingSurf  core.Size
+	normalPendingFW    core.Points
+	normalPendingFH    core.Points
+	normalPendingMax   bool
+	normalPendingFrame bool
+	normalTimer        func() bool
+	normalGen          int
+	barWasFullscreen   bool
+	stopBar            func()
+	stopTop            func()
 	// areaFrame is the terminal area's bounds in the window, reported by
 	// OnLayout; directional focus and the divider overlays turn the
 	// layout tree into pane rects inside it.
@@ -171,12 +221,18 @@ func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
 
 func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspace {
 	w := &Workspace{app: a, scope: cx,
-		tabs:       core.NewSignalFunc(cx, nil, sameTabs),
-		active:     core.NewSignal(cx, ""),
-		collapsed:  core.NewSignal(cx, false),
-		reveal:     core.NewSignal(cx, core.Points(1)),
-		sliding:    core.NewSignal(cx, false),
-		searchOpen: core.NewSignal(cx, false), searchReveal: core.NewSignal(cx, float32(0)),
+		tabs:              core.NewSignalFunc(cx, nil, sameTabs),
+		active:            core.NewSignal(cx, ""),
+		collapsed:         core.NewSignal(cx, false),
+		reveal:            core.NewSignal(cx, core.Points(1)),
+		barMode:           core.NewSignal(cx, sidebarRest),
+		sidebarRef:        &core.Ref{},
+		titlebarRef:       &core.Ref{},
+		fullscreenActive:  core.NewSignal(cx, false),
+		fullscreenPending: core.NewSignal(cx, false),
+		fullscreenReq:     core.NewSignal(cx, 0),
+		fullscreenBusy:    core.NewSignal(cx, false),
+		searchOpen:        core.NewSignal(cx, false), searchReveal: core.NewSignal(cx, float32(0)),
 		searchText: core.NewSignal(cx, ""),
 		topHover:   core.NewSignal(cx, false), topReveal: core.NewSignal(cx, float32(0)),
 		topSuppressed: core.NewSignal(cx, false),
@@ -217,34 +273,201 @@ func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspa
 			a.lastUsed = w
 		}
 	})
-	// The window controls follow the folded title bar: hidden while the bar is
-	// hidden, shown with it on hover, and shown whenever the sidebar is open.
+	// The window controls follow the folded title bar and fullscreen:
+	// hidden while fullscreen, or while the folded bar is hidden, shown with
+	// it on hover, and shown whenever the sidebar is open.
 	cx.Effect(func() {
-		hidden := w.collapsed.Get() && !w.topHover.Get()
+		hidden := w.fullscreenActive.Get() || (w.collapsed.Get() && !w.topHover.Get())
 		desktop.SetWindowControls(cx, desktop.WindowControls{Hidden: hidden})
+	})
+	// Fullscreen transition state. Env.FullScreen is the platform source;
+	// F11 also sets a pending expected target so both notification orders
+	// (state then surface resize, or the reverse) coalesce into one layout.
+	cx.Effect(func() {
+		actual := desktop.FullScreen(cx)
+		surface := cx.Env().Window()
+		display := cx.Env().Display().Frame.Size
+		_ = w.fullscreenReq.Get()
+		pending := w.fullscreenPending.Get()
+		active := w.fullscreenActive.Get()
+		desired := actual
+		if pending {
+			desired = w.fullscreenExpected
+		}
+		fullscreenReached := display.Width <= 0 || display.Height <= 0 ||
+			(surface.Width == display.Width && surface.Height == display.Height)
+		normalMatch := false
+		if w.normalSurfaceOK {
+			normalMatch = surface == w.normalSurface
+		} else {
+			sw, sh := w.app.savedWindowSize()
+			normalMatch = surface.Width == sw && surface.Height == sh
+		}
+		externalExit := active && pending == false && actual && w.fullscreenSurface != (core.Size{}) &&
+			surface != w.fullscreenSurface && normalMatch
+		leaving := active && (!desired || externalExit)
+		entered := false
+		exited := false
+		cx.Untrack(func() {
+			if !active && desired && fullscreenReached {
+				active = true
+				entered = true
+				w.fullscreenSurface = surface
+				w.fullscreenActive.Set(true)
+			}
+			if active && leaving && normalMatch {
+				active = false
+				exited = true
+				w.fullscreenActive.Set(false)
+			}
+			if active && !leaving && surface.Width > 0 && surface.Height > 0 {
+				w.fullscreenSurface = surface
+			}
+			if pending && actual == w.fullscreenExpected {
+				w.fullscreenPending.Set(false)
+				pending = false
+			}
+			busy := pending || desired != active || actual != active || (active && leaving)
+			if w.fullscreenBusy.Get() != busy {
+				w.fullscreenBusy.Set(busy)
+			}
+			if busy {
+				if !w.fullscreenSeenBusy {
+					w.beginFullscreenSizeHUD()
+					w.armFullscreenTimeout()
+				}
+			} else {
+				w.clearFullscreenTimeout()
+			}
+			w.fullscreenSeenBusy = busy
+			if entered {
+				w.fullscreenEnteredCleanup()
+			}
+			if exited {
+				w.fullscreenExitedCleanup()
+			}
+		})
+	})
+	// Remember the normal window frame for persistence and new-window
+	// sizing only while no fullscreen transition is active. The live
+	// normal surface size is separate because on Linux desktop.Frame
+	// reports GTK's default size, not a maximized/WM frame. A surface that
+	// exactly fills the current display is held as a candidate briefly so
+	// an external fullscreen surface resize arriving before the FullScreen
+	// notification cannot overwrite the normal geometry.
+	cx.Effect(func() {
+		actual := desktop.FullScreen(cx)
+		surface := cx.Env().Window()
+		frame := desktop.Frame(cx)
+		maximized := desktop.Maximized(cx)
+		display := cx.Env().Display().Frame.Size
+		pending := w.fullscreenPending.Get()
+		active := w.fullscreenActive.Get()
+		busy := w.fullscreenBusy.Get()
+		desired := actual
+		if pending {
+			desired = w.fullscreenExpected
+		}
+		if desired || actual || active || pending || busy {
+			cx.Untrack(func() { w.cancelNormalCandidate() })
+			return
+		}
+		matchesDisplay := display.Width > 0 && display.Height > 0 &&
+			surface.Width == display.Width && surface.Height == display.Height
+		cx.Untrack(func() {
+			if matchesDisplay {
+				w.normalPendingOK = true
+				w.normalPendingSurf = surface
+				w.normalPendingFrame = frame.Width > 0 && frame.Height > 0
+				if w.normalPendingFrame {
+					w.normalPendingFW, w.normalPendingFH = frame.Width, frame.Height
+					w.normalPendingMax = maximized
+				}
+				w.armNormalCandidate()
+				return
+			}
+			w.cancelNormalCandidate()
+			if surface.Width > 0 && surface.Height > 0 {
+				w.normalSurface = surface
+				w.normalSurfaceOK = true
+			}
+			if frame.Width > 0 && frame.Height > 0 {
+				w.normalFrameW, w.normalFrameH = frame.Width, frame.Height
+				w.normalMaximized = maximized
+				w.normalFrameOK = true
+			}
+		})
+	})
+	// Register fullscreen request errors so a refused request converges to
+	// the actual platform state instead of leaving a pending transition.
+	cx.Run(func() {
+		desktop.OnFullScreenError(cx, func(error) {
+			cx.Post(func() { w.convergeFullscreenNow() })
+		})
 	})
 	// The bar slides at the shell's pace and easing, a frame at a time as
 	// ui.SidebarShell's inset variant does: only the bar moves, so the
 	// terminal is resized once, when the slide starts or ends. The size
 	// pill waits for the post-draw grid and compares it with where the
 	// transition began, so a reversal that ends where it started stays quiet.
-	var stopSlide func()
 	cx.Effect(func() {
 		collapsed := w.collapsed.Get()
-		if stopSlide != nil {
-			stopSlide()
-			stopSlide = nil
+		fullscreen := w.fullscreenActive.Get()
+		wasFullscreen := w.barWasFullscreen
+		w.barWasFullscreen = fullscreen
+		if w.stopBar != nil {
+			w.stopBar()
+			w.stopBar = nil
 		}
 		from := core.Untracked(cx, w.reveal.Get)
+		mode := core.Untracked(cx, w.barMode.Get)
 		to := core.Points(1)
-		if collapsed {
+		if collapsed || fullscreen {
 			to = 0
 		}
+		nextMode := sidebarRest
+		fullscreenTransition := fullscreen || wasFullscreen ||
+			mode == sidebarFullscreenHide || mode == sidebarFullscreenReveal
+		switch {
+		case fullscreen:
+			if to == 0 && from == 0 {
+				cx.Untrack(func() { w.barMode.Set(sidebarRest) })
+				return
+			}
+			nextMode = sidebarFullscreenHide
+		case collapsed:
+			if from == 0 {
+				cx.Untrack(func() {
+					w.barMode.Set(sidebarRest)
+					if w.sizeHUDPending && w.sizeHUDSidebar {
+						w.clearSizeHUD()
+					}
+				})
+				return
+			}
+			if wasFullscreen || mode == sidebarFullscreenHide || mode == sidebarFullscreenReveal {
+				// Exiting fullscreen into a manually collapsed bar: snap.
+				cx.Untrack(func() {
+					w.reveal.Set(0)
+					w.barMode.Set(sidebarRest)
+				})
+				return
+			}
+			nextMode = sidebarManualOverlay
+		default:
+			if from == 1 {
+				cx.Untrack(func() { w.barMode.Set(sidebarRest) })
+				return
+			}
+			if wasFullscreen || mode == sidebarFullscreenHide || mode == sidebarFullscreenReveal {
+				nextMode = sidebarFullscreenReveal
+			} else {
+				nextMode = sidebarManualOverlay
+			}
+		}
 		if from == to {
-			// A rapid reversal before the first animation frame cancels
-			// the slide and returns the bar to where it already was.
 			cx.Untrack(func() {
-				w.sliding.Set(false)
+				w.barMode.Set(sidebarRest)
 				if w.sizeHUDPending && w.sizeHUDSidebar {
 					w.clearSizeHUD()
 				}
@@ -252,24 +475,28 @@ func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspa
 			return
 		}
 		cx.Untrack(func() {
-			gen := w.beginSidebarSizeHUD()
-			w.topSuppressed.Set(collapsed)
+			gen := 0
+			if !fullscreenTransition {
+				gen = w.beginSidebarSizeHUD()
+			}
+			w.topSuppressed.Set(collapsed || fullscreen)
 			if cx.Env().ReduceMotion() {
 				w.reveal.Set(to)
+				w.barMode.Set(sidebarRest)
 				if gen != 0 {
 					w.armSizeHUDFallback(gen)
 				}
 				return
 			}
-			w.sliding.Set(true)
-			stopSlide = cx.Animate(sidebarSlide, core.EaseInOut, func(p float64) {
+			w.barMode.Set(nextMode)
+			w.stopBar = cx.Animate(sidebarSlide, core.EaseInOut, func(p float64) {
 				w.reveal.Set(from + (to-from)*core.Points(p))
 				if p == 1 {
-					w.sliding.Set(false)
-					if collapsed {
+					w.barMode.Set(sidebarRest)
+					if to == 0 {
 						// Hiding resized the terminal when the slide began.
 						w.finishCurrentSizeHUD()
-					} else if w.sizeHUDPending {
+					} else if w.sizeHUDPending && !w.sizeHUDTransition {
 						w.armSizeHUDFallback(w.sizeHUDGen)
 					}
 				}
@@ -289,27 +516,26 @@ func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspa
 	})
 	// The folded bar fades in on hover and out when the pointer leaves or the
 	// sidebar comes back.
-	var stopTop func()
 	cx.Effect(func() {
-		show := w.collapsed.Get() && w.topHover.Get() && !w.topSuppressed.Get() && w.reveal.Get() == 0
+		show := w.collapsed.Get() && !w.fullscreenActive.Get() && w.topHover.Get() && !w.topSuppressed.Get() && w.reveal.Get() == 0
 		from := core.Untracked(cx, w.topReveal.Get)
 		target := float32(0)
 		if show {
 			target = 1
 		}
+		if w.stopTop != nil {
+			w.stopTop()
+			w.stopTop = nil
+		}
 		if from == target {
 			return
-		}
-		if stopTop != nil {
-			stopTop()
-			stopTop = nil
 		}
 		cx.Untrack(func() {
 			if cx.Env().ReduceMotion() {
 				w.topReveal.Set(target)
 				return
 			}
-			stopTop = cx.Animate(topBarSlide, core.EaseOut, func(p float64) {
+			w.stopTop = cx.Animate(topBarSlide, core.EaseOut, func(p float64) {
 				w.topReveal.Set(from + (target-from)*float32(p))
 			})
 		})
@@ -489,7 +715,7 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 	// The tab bar slides to nothing while its hot zone waits; the terminal
 	// keeps the whole window while the bar is gone.
 	children := []core.Node{w.tabBar(cx), area,
-		core.Show{When: func() bool { return w.collapsed.Get() || w.topReveal.Get() > 0 },
+		core.Show{When: func() bool { return !w.fullscreenActive.Get() && (w.collapsed.Get() || w.topReveal.Get() > 0) },
 			Then: func(*core.Scope) core.Node { return w.collapsedTitlebar(cx) }},
 	}
 	// The window background is an accent tint over the theme, or clear when
@@ -542,6 +768,221 @@ func (w *Workspace) sizeHUD(cx *core.Scope) core.Node {
 		}}}
 }
 
+func (w *Workspace) cancelNormalCandidate() {
+	w.normalGen++
+	if w.normalTimer != nil {
+		w.normalTimer()
+		w.normalTimer = nil
+	}
+	w.normalPendingOK = false
+}
+
+func (w *Workspace) armNormalCandidate() {
+	if !w.normalPendingOK {
+		return
+	}
+	if w.normalTimer != nil {
+		return
+	}
+	gen := w.normalGen
+	w.scope.Run(func() {
+		w.normalTimer = w.scope.AfterFunc(normalCandidateDelay, func() {
+			w.normalTimer = nil
+			if gen != w.normalGen || !w.normalPendingOK {
+				return
+			}
+			if desktop.FullScreen(w.scope) || w.fullscreenActive.Get() || w.fullscreenPending.Get() || w.fullscreenBusy.Get() {
+				w.cancelNormalCandidate()
+				return
+			}
+			w.normalSurface = w.normalPendingSurf
+			w.normalSurfaceOK = true
+			if w.normalPendingFrame {
+				w.normalFrameW, w.normalFrameH = w.normalPendingFW, w.normalPendingFH
+				w.normalMaximized = w.normalPendingMax
+				w.normalFrameOK = true
+			}
+			w.normalPendingOK = false
+		})
+	})
+}
+
+func (w *Workspace) fullscreenEnteredCleanup() {
+	if w.stopTop != nil {
+		w.stopTop()
+		w.stopTop = nil
+	}
+	w.topHover.Set(false)
+	w.topReveal.Set(0)
+	w.barDragging = false
+	if w.hasTabDrag() {
+		w.abortTabDrag()
+	} else if w.dragTab != nil {
+		w.clearTabDrag()
+	}
+	for _, t := range w.tabs.Get() {
+		t.hover.Set(false)
+	}
+	if w.sidebarRef.HoldsFocus() || w.titlebarRef.HoldsFocus() {
+		w.refocusActive()
+	}
+}
+
+func (w *Workspace) fullscreenExitedCleanup() {
+	w.topHover.Set(false)
+}
+
+// sidebarLocked reports whether the sidebar is hidden or animating for
+// fullscreen, so its controls must not take pointer/focus interaction.
+func (w *Workspace) sidebarLocked() bool {
+	if w.fullscreenActive.Get() || w.fullscreenBusy.Get() {
+		return true
+	}
+	m := w.barMode.Get()
+	return m == sidebarFullscreenHide || m == sidebarFullscreenReveal
+}
+
+// fullscreenDesired is the target fullscreen state: a pending F11 request's
+// expected state, else the platform's reported state.
+func (w *Workspace) fullscreenDesired() bool {
+	if w.fullscreenPending.Get() {
+		return w.fullscreenExpected
+	}
+	return desktop.FullScreen(w.scope)
+}
+
+// fullscreenTransitionActive reports whether a fullscreen change is pending
+// or still waiting for its layout to settle.
+func (w *Workspace) fullscreenTransitionActive() bool {
+	return w.fullscreenBusy.Get() || w.fullscreenPending.Get() ||
+		w.fullscreenDesired() != w.fullscreenActive.Get()
+}
+
+// fullscreenHUDSuppressed reports whether ordinary window-resize HUD requests
+// must wait for the fullscreen transition's own final HUD.
+func (w *Workspace) fullscreenHUDSuppressed() bool {
+	if w.fullscreenTransitionActive() {
+		return true
+	}
+	m := w.barMode.Get()
+	return m == sidebarFullscreenHide || m == sidebarFullscreenReveal
+}
+
+// fullscreenHUDReady reports whether the transition has reached its final
+// effective state and any fullscreen hide slide has finished.
+func (w *Workspace) fullscreenHUDReady() bool {
+	if w.fullscreenActive.Get() != w.fullscreenDesired() {
+		return false
+	}
+	return w.barMode.Get() != sidebarFullscreenHide
+}
+
+// beginFullscreenSizeHUD arms the single HUD request owned by a fullscreen
+// transition, independent of whether the sidebar itself animates.
+func (w *Workspace) beginFullscreenSizeHUD() {
+	panel, cols, rows, ok := w.activeGrid()
+	if !ok {
+		w.clearSizeHUD()
+		return
+	}
+	w.sizeHUDPending = true
+	w.sizeHUDPanel = panel
+	w.sizeHUDBase = [2]int{cols, rows}
+	w.sizeHUDSidebar = false
+	w.sizeHUDTransition = true
+	w.sizeHUDGen++
+	gen := w.sizeHUDGen
+	if w.sizeHUDStop != nil {
+		w.sizeHUDStop()
+		w.sizeHUDStop = nil
+	}
+	w.armSizeHUDFallback(gen)
+}
+
+const (
+	fullscreenTimeout    = time.Second
+	normalCandidateDelay = 500 * time.Millisecond
+)
+
+// armFullscreenTimeout bounds a fullscreen transition that never receives
+// the expected platform state or surface size, forcing convergence.
+func (w *Workspace) armFullscreenTimeout() {
+	w.fullscreenGen++
+	gen := w.fullscreenGen
+	if w.fullscreenTimer != nil {
+		w.fullscreenTimer()
+		w.fullscreenTimer = nil
+	}
+	w.scope.Run(func() {
+		w.fullscreenTimer = w.scope.AfterFunc(fullscreenTimeout, func() {
+			w.fullscreenTimer = nil
+			if gen != w.fullscreenGen || !w.fullscreenBusy.Get() {
+				return
+			}
+			w.convergeFullscreenNow()
+		})
+	})
+}
+
+func (w *Workspace) clearFullscreenTimeout() {
+	w.fullscreenGen++
+	if w.fullscreenTimer != nil {
+		w.fullscreenTimer()
+		w.fullscreenTimer = nil
+	}
+}
+
+// convergeFullscreenNow clears a pending/errored transition and snaps the
+// sidebar presentation to the actual platform fullscreen state.
+func (w *Workspace) convergeFullscreenNow() {
+	actual := desktop.FullScreen(w.scope)
+	wasActive := w.fullscreenActive.Get()
+	if w.stopBar != nil {
+		w.stopBar()
+		w.stopBar = nil
+	}
+	w.cancelNormalCandidate()
+	w.clearFullscreenTimeout()
+	w.fullscreenPending.Set(false)
+	w.fullscreenExpected = actual
+	w.fullscreenActive.Set(actual)
+	w.fullscreenBusy.Set(false)
+	w.fullscreenSeenBusy = false
+	target := core.Points(1)
+	if actual || w.collapsed.Get() {
+		target = 0
+	}
+	if target != w.reveal.Get() {
+		w.beginFullscreenSizeHUD()
+	} else {
+		w.clearSizeHUD()
+	}
+	w.reveal.Set(target)
+	w.barMode.Set(sidebarRest)
+	if actual && !wasActive {
+		w.fullscreenEnteredCleanup()
+	} else if !actual && wasActive {
+		w.fullscreenExitedCleanup()
+	}
+}
+
+// toggleFullscreen starts an F11 fullscreen toggle. The pending expected
+// target lets the layout transition coalesce whichever of the platform's
+// fullscreen state and surface resize notifications arrives first.
+func (w *Workspace) toggleFullscreen(cx *core.Scope) {
+	if !desktop.CanFullScreen(cx) {
+		return
+	}
+	target := !desktop.FullScreen(cx)
+	if w.fullscreenPending.Get() {
+		target = !w.fullscreenExpected
+	}
+	w.fullscreenExpected = target
+	w.fullscreenPending.Set(true)
+	w.fullscreenReq.Update(func(n int) int { return n + 1 })
+	desktop.ToggleFullScreen(cx)
+}
+
 // activeGrid returns the active tab's focused panel and its current grid.
 func (w *Workspace) activeGrid() (panel string, cols, rows int, ok bool) {
 	t := w.activeTab()
@@ -572,6 +1013,7 @@ func (w *Workspace) beginSidebarSizeHUD() int {
 		w.sizeHUDBase = [2]int{cols, rows}
 	}
 	w.sizeHUDSidebar = true
+	w.sizeHUDTransition = false
 	w.sizeHUDGen++
 	gen := w.sizeHUDGen
 	if w.sizeHUDStop != nil {
@@ -584,6 +1026,9 @@ func (w *Workspace) beginSidebarSizeHUD() int {
 // beginWindowSizeHUD starts a fresh request for an OS window resize; the
 // baseline is the grid before this frame's layout.
 func (w *Workspace) beginWindowSizeHUD() {
+	if w.fullscreenHUDSuppressed() || (w.sizeHUDPending && w.sizeHUDTransition) {
+		return
+	}
 	panel, cols, rows, ok := w.activeGrid()
 	if !ok {
 		w.clearSizeHUD()
@@ -593,6 +1038,7 @@ func (w *Workspace) beginWindowSizeHUD() {
 	w.sizeHUDPanel = panel
 	w.sizeHUDBase = [2]int{cols, rows}
 	w.sizeHUDSidebar = false
+	w.sizeHUDTransition = false
 	w.sizeHUDGen++
 	w.armSizeHUDFallback(w.sizeHUDGen)
 }
@@ -602,6 +1048,7 @@ func (w *Workspace) clearSizeHUD() {
 	w.sizeHUDPending = false
 	w.sizeHUDPanel = ""
 	w.sizeHUDSidebar = false
+	w.sizeHUDTransition = false
 	w.sizeHUDGen++
 	if w.sizeHUDStop != nil {
 		w.sizeHUDStop()
@@ -626,7 +1073,12 @@ func (w *Workspace) armSizeHUDFallback(gen int) {
 			if !w.sizeHUDPending || gen != w.sizeHUDGen {
 				return
 			}
-			if w.sliding.Get() {
+			if w.sizeHUDTransition {
+				if !w.fullscreenHUDReady() {
+					w.armSizeHUDFallback(gen)
+					return
+				}
+			} else if m := w.barMode.Get(); m == sidebarManualOverlay || m == sidebarFullscreenHide {
 				w.armSizeHUDFallback(gen)
 				return
 			}
@@ -679,7 +1131,10 @@ func (w *Workspace) onTerminalAreaLayout() {
 		w.clearSizeHUD()
 		return
 	}
-	if w.sliding.Get() {
+	if m := w.barMode.Get(); m == sidebarManualOverlay || m == sidebarFullscreenHide {
+		return
+	}
+	if w.sizeHUDTransition && !w.fullscreenHUDReady() {
 		return
 	}
 	w.finishCurrentSizeHUD()
@@ -877,7 +1332,7 @@ func (w *Workspace) collapsedTitlebar(cx *core.Scope) core.Node {
 			},
 			Children: []core.Node{w.toggleButton(cx), name}}
 	}}
-	return core.View{Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0),
+	return core.View{Ref: w.titlebarRef, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0),
 		ZIndex: 60, PointerEvents: core.PointerEventsBoxNone}, Children: []core.Node{hot, bar}}
 }
 
@@ -1118,6 +1573,7 @@ var appPassKeys = []string{
 	"ctrl+tab", "ctrl+shift+tab", "ctrl+pageup", "ctrl+pagedown",
 	"alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9",
 	"ctrl+alt+left", "ctrl+alt+right", "ctrl+alt+up", "ctrl+alt+down",
+	"f11",
 }
 
 // Tab bar metrics: the fixed left bar's width and the padding around its
@@ -1294,6 +1750,9 @@ func (w *Workspace) toggleButton(cx *core.Scope) core.Node {
 	return ui.IconButton{Icon: toggleIcon(w.collapsed.Get()), Label: label, TestID: "tab-bar-toggle",
 		Size: shellButtonSize, IconSize: shellIconSize, Tint: func() core.Color { return cx.Palette().Text },
 		OnPress: func() {
+			if w.sidebarLocked() {
+				return
+			}
 			w.topHover.Set(false)
 			w.collapsed.Update(func(b bool) bool { return !b })
 		}}
@@ -1308,7 +1767,8 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 
 	// The bar keeps its full width inside the slot: at rest the slot is the
 	// bar's width (or nothing when folded), and while sliding the slot rides
-	// over the terminal and translates instead.
+	// over the terminal and translates instead. In fullscreenReveal the slot
+	// is fixed at the final width while the inner surface slides in clipped.
 	tabs := core.Each(w.tabs.Get, func(t *Tab) string { return t.key },
 		func(cx *core.Scope, t func() *Tab, _ func() int) core.Node { return w.tabItem(cx, t()) })
 	// The tab list takes the height the controls and footer leave, so the
@@ -1317,16 +1777,70 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 	tabListStyle := core.Style{Direction: core.Column, Gap: 4, MinWidth: core.Pt(0), MinHeight: core.Pt(0), FlexGrow: 1, Position: core.Relative,
 		Overflow: core.Hidden, AlignItems: core.AlignStretch, Width: core.Pct(100)}
 	search := ui.IconButton{Icon: lucide.Search, Label: i18n.T(cx, i18n.Search), TestID: "search-toggle", Size: shellButtonSize,
-		IconSize: shellIconSize, Tint: iconTint, Selected: w.searchOpen.Get, OnPress: w.toggleSearch}
+		IconSize: shellIconSize, Tint: iconTint, Selected: w.searchOpen.Get, OnPress: func() {
+			if w.sidebarLocked() {
+				return
+			}
+			w.toggleSearch()
+		}}
 	footer := core.View{TestID: "tab-bar-footer", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4,
 		FlexShrink: core.Shrink(0)}, Children: []core.Node{search}}
 
-	return core.View{TestID: "tab-bar", StyleFunc: func() core.Style {
+	inner := core.View{TestID: "tab-bar-inner", StyleFunc: func() core.Style {
+		o, drift := sidebarInnerFade(float32(w.reveal.Get()))
+		return core.Style{Opacity: core.Alpha(o), Transform: core.Transform{TranslateX: drift},
+			Direction: core.Column, Gap: 6, FlexGrow: 1, MinHeight: core.Pt(0)}
+	}, Children: []core.Node{
+		w.tabBarControls(cx),
+		core.View{TestID: "tab-list", Role: core.RoleTabList, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn,
+			DropValueTypes:   []string{tabDragType},
+			DropValueActions: core.DragActionMove,
+			OnValueDragEnter: func(ev core.ValueDropEvent) {
+				// Wayland may report the initial enter at (0,0) before motion.
+				if ev.Position != (core.Point{}) {
+					w.valueDragMoved(ev)
+				}
+			},
+			OnValueDragMove:  func(ev core.ValueDropEvent) { w.valueDragMoved(ev) },
+			OnValueDragLeave: func(ev core.ValueDropEvent) { w.valueDragLeft(ev) },
+			OnValueDrop:      func(ev core.ValueDropEvent) { w.valueDropped(ev) },
+		},
+			OnLayout: func(b core.Bounds) { w.tabListSize = b.Size },
+			Style:    tabListStyle, Children: []core.Node{tabs, w.tabDragGhostView(cx), w.tabDragIndicator(cx), w.tabDragInIndicator(cx)}},
+		footer,
+	}}
+	barBody := core.View{StyleFunc: func() core.Style {
+		mode := w.barMode.Get()
+		s := core.Style{Direction: core.Column, Gap: 6, FlexGrow: 1, MinHeight: core.Pt(0), Position: core.Relative, Overflow: core.Hidden, Height: core.Pct(100)}
+		if mode == sidebarFullscreenReveal {
+			bw := w.barWidth(cx)
+			p := float32(w.reveal.Get())
+			s.Width = core.Pt(bw)
+			s.FlexShrink = core.Shrink(0)
+			s.Background = sidebarBackground(cx)
+			s.Padding = core.Edges{Left: tabBarPadding, Right: tabBarPadding, Bottom: tabBarPadding}
+			s.Transform = core.Transform{TranslateX: core.Points(-float32(bw) * (1 - p))}
+		}
+		return s
+	}, Children: []core.Node{inner}}
+
+	bar := core.View{TestID: "tab-bar", Ref: w.sidebarRef, StyleFunc: func() core.Style {
 		bw := w.barWidth(cx)
+		mode := w.barMode.Get()
+		if mode == sidebarFullscreenReveal {
+			s := core.Style{Position: core.Relative, Width: core.Pt(bw), Height: core.Pct(100), FlexShrink: core.Shrink(0), Overflow: core.Hidden}
+			if w.sidebarLocked() {
+				s.PointerEvents = core.PointerEventsNone
+			}
+			return s
+		}
 		s := core.Style{Direction: core.Column, Gap: 6, Background: sidebarBackground(cx),
 			Padding:    core.Edges{Left: tabBarPadding, Right: tabBarPadding, Bottom: tabBarPadding},
 			AlignItems: core.AlignStretch, Height: core.Pct(100), Overflow: core.Hidden}
-		if w.sliding.Get() {
+		if w.sidebarLocked() {
+			s.PointerEvents = core.PointerEventsNone
+		}
+		if mode == sidebarManualOverlay || mode == sidebarFullscreenHide {
 			// Riding over the terminal at full size: only its position
 			// moves, so nothing relayouts frame by frame.
 			left := -float32(bw) * (1 - float32(w.reveal.Get()))
@@ -1344,35 +1858,11 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 		s.FlexShrink = core.Shrink(0)
 		return s
 	}, Children: []core.Node{
-		// The contents lag and fade inside the sliding panel: the panel
-		// rides at full width while its contents trail 20pt behind and
-		// finish fading in ahead of the motion, so the slide reads as
-		// content settling in rather than a rigid card.
-		core.View{TestID: "tab-bar-inner", StyleFunc: func() core.Style {
-			o, drift := sidebarInnerFade(float32(w.reveal.Get()))
-			return core.Style{Opacity: core.Alpha(o), Transform: core.Transform{TranslateX: drift},
-				Direction: core.Column, Gap: 6, FlexGrow: 1, MinHeight: core.Pt(0)}
-		}, Children: []core.Node{
-			w.tabBarControls(cx),
-			core.View{TestID: "tab-list", Role: core.RoleTabList, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn,
-				DropValueTypes:   []string{tabDragType},
-				DropValueActions: core.DragActionMove,
-				OnValueDragEnter: func(ev core.ValueDropEvent) {
-					// Wayland may report the initial enter at (0,0) before motion.
-					if ev.Position != (core.Point{}) {
-						w.valueDragMoved(ev)
-					}
-				},
-				OnValueDragMove:  func(ev core.ValueDropEvent) { w.valueDragMoved(ev) },
-				OnValueDragLeave: func(ev core.ValueDropEvent) { w.valueDragLeft(ev) },
-				OnValueDrop:      func(ev core.ValueDropEvent) { w.valueDropped(ev) },
-			},
-				OnLayout: func(b core.Bounds) { w.tabListSize = b.Size },
-				Style:    tabListStyle, Children: []core.Node{tabs, w.tabDragGhostView(cx), w.tabDragIndicator(cx), w.tabDragInIndicator(cx)}},
-			footer,
-		}},
-		w.barResizeHandle(),
+		barBody,
+		core.Show{When: func() bool { return w.barMode.Get() != sidebarFullscreenReveal },
+			Then: func(*core.Scope) core.Node { return w.barResizeHandle() }},
 	}}
+	return bar
 }
 
 // tabBarControls is the active tab's title between the platform's window
@@ -1389,7 +1879,12 @@ func (w *Workspace) tabBarControls(cx *core.Scope) core.Node {
 			FontWeight: core.FontWeightBold, TextAlign: core.TextAlignCenter},
 		StyleFunc: func() core.Style { return core.Style{Color: cx.Palette().Text} }}
 	plus := ui.IconButton{Icon: lucide.Plus, Label: i18n.T(cx, i18n.NewTab), TestID: "new-tab", Size: shellButtonSize, IconSize: shellIconSize,
-		Tint: func() core.Color { return cx.Palette().Text }, OnPress: func() { w.app.newTabAfterActive(w) }}
+		Tint: func() core.Color { return cx.Palette().Text }, OnPress: func() {
+			if w.sidebarLocked() {
+				return
+			}
+			w.app.newTabAfterActive(w)
+		}}
 	return core.View{TestID: "tab-bar-controls", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter,
 		Height: core.Pt(TitleBarHeight), Gap: 0, FlexShrink: core.Shrink(0), Width: core.Pct(100)},
 		Children: []core.Node{
@@ -1448,6 +1943,9 @@ func (w *Workspace) barResizeHandle() core.Node {
 			if ev.Button != core.MouseButtonLeft {
 				return
 			}
+			if w.sidebarLocked() {
+				return
+			}
 			w.clearSizeHUD()
 			if ev.Clicks >= 2 {
 				w.setBarWidth(core.Points(tabBarWidth))
@@ -1485,7 +1983,7 @@ func (w *Workspace) snapshotDragStart(t *Tab, ev core.MouseButtonEvent) {
 	if w.dragTab != nil {
 		w.clearTabDrag()
 	}
-	if w.sliding.Get() {
+	if w.barMode.Get() != sidebarRest || w.sidebarLocked() {
 		return
 	}
 	b, ok := w.tabBounds[t.key]
@@ -1786,7 +2284,7 @@ func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
 		w.setTabDragOffset(p.tab, ev.Position.Y-w.dragGrabY)
 		return
 	}
-	if w.sliding.Get() || w.barDragging {
+	if w.barMode.Get() != sidebarRest || w.sidebarLocked() || w.barDragging {
 		return
 	}
 	w.dragInSlot.Set(w.slotAtListY(ev.Position.Y))
@@ -1805,6 +2303,9 @@ func (w *Workspace) valueDragLeft(ev core.ValueDropEvent) {
 // valueDropped completes a value drop on this window's list: a drop back
 // on the source reorders, a drop on another window moves the tab there.
 func (w *Workspace) valueDropped(ev core.ValueDropEvent) {
+	if w.sidebarLocked() {
+		return
+	}
 	p, ok := tabDragPayloadOf(ev)
 	if !ok || !p.live(ev) {
 		return
@@ -1940,7 +2441,12 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 	close := ui.IconButton{Icon: lucide.X, Label: i18n.T(cx, i18n.CloseTab), TestID: "tab-close-" + t.key,
 		Size: 24, IconSize: 16.25, Tint: func() core.Color { return colors.Text },
 		Disabled: func() bool { return !(selected() || t.hover.Get()) },
-		OnPress:  func() { w.app.requestCloseTab(cx, w, t) }}
+		OnPress: func() {
+			if w.sidebarLocked() {
+				return
+			}
+			w.app.requestCloseTab(cx, w, t)
+		}}
 	// When the title is trimmed to fit, hanging the pointer over the tab
 	// shows the whole of it, as a button's tip does. The Show gates the tip
 	// on the title actually overflowing its row: the row's laid-out width
@@ -1989,7 +2495,7 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 			// Middle click closes the tab on release, as tab bars do, but only
 			// while the pointer is still on the row it pressed.
 			if ev.Button == core.MouseButtonMiddle {
-				if clicked && w.pointerInTab(t, ev.Position) {
+				if clicked && !w.sidebarLocked() && w.pointerInTab(t, ev.Position) {
 					w.app.requestCloseTab(cx, w, t)
 				}
 				return
@@ -2002,7 +2508,11 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 				w.clearTabDrag()
 			}
 		},
-		OnPress:      func(core.PressEvent) { w.selectTab(t) },
+		OnPress: func(core.PressEvent) {
+			if !w.sidebarLocked() {
+				w.selectTab(t)
+			}
+		},
 		OnMouseEnter: func(core.MouseEvent) { t.hover.Set(true) },
 		OnMouseLeave: func(core.MouseEvent) { t.hover.Set(false) },
 		Style:        style,

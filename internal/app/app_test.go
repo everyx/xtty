@@ -499,8 +499,8 @@ func TestSidebarSizeHUDAnimated(t *testing.T) {
 	app.Settle()
 	app.Advance(300 * time.Millisecond)
 	app.Settle()
-	if a.ws.sliding.Get() || a.ws.sizeHUDPending {
-		t.Fatalf("after hidden slide: sliding=%v pending=%v, want settled", a.ws.sliding.Get(), a.ws.sizeHUDPending)
+	if a.ws.barMode.Get() != sidebarRest || a.ws.sizeHUDPending {
+		t.Fatalf("after hidden slide: sliding=%v pending=%v, want settled", a.ws.barMode.Get() != sidebarRest, a.ws.sizeHUDPending)
 	}
 	hidden := testGridText(t, a, "term-1")
 	if got := a.ws.hudText.Get(); got != hidden {
@@ -514,8 +514,8 @@ func TestSidebarSizeHUDAnimated(t *testing.T) {
 	app.Settle()
 	app.Advance(300 * time.Millisecond)
 	app.Settle()
-	if a.ws.sliding.Get() || a.ws.sizeHUDPending {
-		t.Fatalf("after shown slide: sliding=%v pending=%v, want settled", a.ws.sliding.Get(), a.ws.sizeHUDPending)
+	if a.ws.barMode.Get() != sidebarRest || a.ws.sizeHUDPending {
+		t.Fatalf("after shown slide: sliding=%v pending=%v, want settled", a.ws.barMode.Get() != sidebarRest, a.ws.sizeHUDPending)
 	}
 	shown := testGridText(t, a, "term-1")
 	if shown == hidden {
@@ -590,8 +590,8 @@ func TestSidebarSizeHUDRapidReversal(t *testing.T) {
 			app.Settle()
 			app.Advance(500 * time.Millisecond)
 			app.Settle()
-			if a.ws.sliding.Get() || a.ws.sizeHUDPending {
-				t.Fatalf("after reversal: sliding=%v pending=%v, want settled", a.ws.sliding.Get(), a.ws.sizeHUDPending)
+			if a.ws.barMode.Get() != sidebarRest || a.ws.sizeHUDPending {
+				t.Fatalf("after reversal: sliding=%v pending=%v, want settled", a.ws.barMode.Get() != sidebarRest, a.ws.sizeHUDPending)
 			}
 			if after := testGridText(t, a, "term-1"); after != before {
 				t.Fatalf("grid after reversal = %q, want %q", after, before)
@@ -620,8 +620,8 @@ func TestSidebarSizeHUDDuringWindowResize(t *testing.T) {
 	app.Settle()
 	app.Advance(500 * time.Millisecond)
 	app.Settle()
-	if a.ws.sliding.Get() || a.ws.sizeHUDPending {
-		t.Fatalf("after slide+resize: sliding=%v pending=%v, want settled", a.ws.sliding.Get(), a.ws.sizeHUDPending)
+	if a.ws.barMode.Get() != sidebarRest || a.ws.sizeHUDPending {
+		t.Fatalf("after slide+resize: sliding=%v pending=%v, want settled", a.ws.barMode.Get() != sidebarRest, a.ws.sizeHUDPending)
 	}
 	want := testGridText(t, a, "term-1")
 	if got := a.ws.hudText.Get(); got != want {
@@ -645,8 +645,8 @@ func TestSidebarSizeHUDTabSwitchMidSlide(t *testing.T) {
 	app.Settle()
 	app.Advance(500 * time.Millisecond)
 	app.Settle()
-	if a.ws.sliding.Get() || a.ws.sizeHUDPending {
-		t.Fatalf("after tab switch+slide: sliding=%v pending=%v, want settled", a.ws.sliding.Get(), a.ws.sizeHUDPending)
+	if a.ws.barMode.Get() != sidebarRest || a.ws.sizeHUDPending {
+		t.Fatalf("after tab switch+slide: sliding=%v pending=%v, want settled", a.ws.barMode.Get() != sidebarRest, a.ws.sizeHUDPending)
 	}
 	if got := a.ws.hudText.Get(); got != "" {
 		t.Fatalf("tab switch mid-slide flashed size HUD %q, want none", got)

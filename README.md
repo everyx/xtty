@@ -29,7 +29,7 @@ What works today:
 - **Your language**: the interface follows the system locale, English or Simplified Chinese.
 - **Focus by dimming**: in a split, the unfocused panes dim to 70% instead of getting a border; a lone pane is never dimmed.
 - **Configuration file**: hand-edit `~/.config/xtty/config.toml` — it is written with comments on first run and hot-reloads as you save. There is no settings UI yet; the config surface is still moving.
-- **Multiple windows**, each with its own tabs and splits.
+- **Multiple windows**, each with its own tabs and splits. `F11` toggles native fullscreen for the focused window; the sidebar hides in fullscreen and returns to its previous expanded or collapsed state when leaving it.
 - **Notifications**: programs can raise desktop notifications with OSC 9 and OSC 777.
 - **Window material**: Mica behind the terminal, sidebar and title bar on composited Linux, with an opaque fallback where the compositor cannot blur. It is always on; there is no setting.
 - **Clipboard**: programs may write the clipboard (OSC 52); reading it is off until `clipboard_read = true`, so a program cannot copy out what you had copied elsewhere without a prompt.
@@ -115,6 +115,7 @@ Missing glyphs fall back through fontconfig on their own: you only name the main
 | `Alt+9` | Go to the last tab |
 | `Ctrl+Alt+←` / `Ctrl+Alt+→` (also `↑` / `↓`) | Move focus to the nearest pane in that direction |
 | `Ctrl+Shift+N` | New window |
+| `F11` | Toggle fullscreen for the active window (hides the sidebar) |
 | `Ctrl+Shift+F` | Show/hide the search bar |
 
 `Ctrl+Shift+C` / `Ctrl+Shift+V` copy and paste, and the middle click pastes the primary selection, as terminals on Linux do.
