@@ -1461,12 +1461,7 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 		Padding: terminal.Padding{X: 2, Y: 2},
 		Style:   core.Style{FlexGrow: 1},
 	}
-	if desktop.ShowsMaterial(cx) {
-		light, dark := terminal.LightTheme(), terminal.DarkTheme()
-		light.Background = tint(light.Background, materialTerminalOpacity)
-		dark.Background = tint(dark.Background, materialTerminalOpacity)
-		termView.Theme, termView.DarkTheme = light, dark
-	}
+	termView.Theme, termView.DarkTheme = w.app.paletteSet().themes(cx)
 	item := func(id string, label i18n.Msg, icon func() *core.SVG, disabled func() bool, fn func()) core.Node {
 		return ui.MenuItem{Text: i18n.T(cx, label), Icon: icon, TestID: id + "-menu-" + key,
 			Disabled: disabled, OnSelect: fn}

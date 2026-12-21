@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -53,6 +54,9 @@ func Parse(args []string) (req Request, ok bool, err error) {
 	}
 	if root.Flags().NArg() > 0 {
 		return Request{}, false, fmt.Errorf("unexpected argument %q", root.Flags().Arg(0))
+	}
+	if f.listThemes {
+		return Request{}, false, errors.New("--list-themes must be used without launch options")
 	}
 	if f.newTab && f.newWindow {
 		return Request{}, false, errors.New("--new-tab and --new-window are mutually exclusive")
@@ -107,11 +111,15 @@ func normalizeLegacyFlags(args []string) []string {
 			out[i] = "--new-tab"
 		case arg == "-new-window":
 			out[i] = "--new-window"
+		case arg == "-list-themes":
+			out[i] = "--list-themes"
 		case strings.HasPrefix(arg, "-working-directory="):
 			out[i] = "--" + arg[1:]
 		case strings.HasPrefix(arg, "-new-tab="):
 			out[i] = "--" + arg[1:]
 		case strings.HasPrefix(arg, "-new-window="):
+			out[i] = "--" + arg[1:]
+		case strings.HasPrefix(arg, "-list-themes="):
 			out[i] = "--" + arg[1:]
 		case strings.HasPrefix(arg, "--d="):
 			out[i] = "--working-directory=" + strings.TrimPrefix(arg, "--d=")
@@ -135,6 +143,37 @@ func wantsHelp(args []string) bool {
 		case "-d", "--working-directory", "-working-directory", "--d":
 			if i+1 < len(args) {
 				i++
+			}
+		}
+	}
+	return false
+}
+
+// wantsListThemes reports whether args ask for the theme list, respecting
+// the end-of-flags marker and the value of -d/--working-directory. A false
+// value lets normal launch behavior continue; an invalid bool is handled by
+// Cobra so it reports the flag error.
+func wantsListThemes(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return false
+		}
+		switch arg {
+		case "-d", "--working-directory", "-working-directory", "--d":
+			if i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		switch {
+		case arg == "--list-themes" || arg == "-list-themes":
+			return true
+		case strings.HasPrefix(arg, "--list-themes=") || strings.HasPrefix(arg, "-list-themes="):
+			value := arg[strings.IndexByte(arg, '=')+1:]
+			on, err := strconv.ParseBool(value)
+			if err != nil || on {
+				return true
 			}
 		}
 	}

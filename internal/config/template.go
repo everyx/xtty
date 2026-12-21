@@ -33,4 +33,8 @@ clipboard_read = false
 # The default cursor shape: "block", "bar" or "underline". Programs can
 # still request their own shape at runtime; this is what they reset to.
 cursor_style = "block"
+# Terminal palette: "" keeps the bundled VS Code light/dark pair; a theme
+# name (built-in, ~/.config/xtty/themes, or Ghostty's themes) applies to both
+# appearances; "light:Name,dark:Name" follows light/dark appearance.
+theme = ""
 `

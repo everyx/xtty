@@ -9,16 +9,20 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"xtty/internal/config"
 )
 
 const (
 	flagWorkingDirectory = "working-directory"
 	flagNewTab           = "new-tab"
 	flagNewWindow        = "new-window"
+	flagListThemes       = "list-themes"
 
 	usageWorkingDirectory = "open the terminal in DIR"
 	usageNewTab           = "open a new tab in the last-used window"
 	usageNewWindow        = "open a new window"
+	usageListThemes       = "list the terminal themes and exit"
 )
 
 var completionShells = []string{"bash", "zsh", "fish"}
@@ -33,9 +37,10 @@ var completionGenerators = map[string]completionGenerator{
 
 // launchFlags holds the values bound to the root command's flags.
 type launchFlags struct {
-	dir       string
-	newTab    bool
-	newWindow bool
+	dir        string
+	newTab     bool
+	newWindow  bool
+	listThemes bool
 }
 
 // newCommand builds the Cobra command tree shared by launch parsing and
@@ -50,10 +55,25 @@ func newCommand() (*cobra.Command, *launchFlags) {
 		SilenceErrors:     true,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !f.listThemes {
+				return cmd.Help()
+			}
+			if cmd.Flags().Changed(flagWorkingDirectory) || cmd.Flags().Changed(flagNewTab) || cmd.Flags().Changed(flagNewWindow) {
+				return errors.New("--list-themes cannot be combined with --working-directory, --new-tab or --new-window")
+			}
+			for _, name := range config.ThemeNames() {
+				if _, err := fmt.Fprintln(cmd.OutOrStdout(), name); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
 	}
 	root.Flags().StringVarP(&f.dir, flagWorkingDirectory, "d", "", usageWorkingDirectory)
 	root.Flags().BoolVar(&f.newTab, flagNewTab, false, usageNewTab)
 	root.Flags().BoolVar(&f.newWindow, flagNewWindow, false, usageNewWindow)
+	root.Flags().BoolVar(&f.listThemes, flagListThemes, false, usageListThemes)
 	_ = root.RegisterFlagCompletionFunc(flagWorkingDirectory, completeDirectories)
 	root.AddCommand(newCompletionCommand())
 	return root, f

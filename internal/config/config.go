@@ -81,6 +81,11 @@ type Terminal struct {
 	// or "underline". Programs can still request their own shape with
 	// DECSCUSR; this is the shape they reset to.
 	CursorStyle string `toml:"cursor_style"`
+	// Theme selects the terminal's palette: "" keeps the bundled VS Code
+	// light/dark pair; a theme name from ~/.config/xtty/themes (or Ghostty's
+	// themes, or an absolute file path) applies to both appearances;
+	// "light:<name>,dark:<name>" follows light/dark appearance.
+	Theme string `toml:"theme"`
 }
 
 // Default is every setting's default.
@@ -89,7 +94,7 @@ func Default() Config {
 		Appearance: Appearance{Theme: "", Accent: "", UnfocusedOpacity: 0.7, DividerColor: ""},
 		Font:       Font{Family: "", Size: 13, PaddingX: 8, PaddingY: 8},
 		Window:     Window{},
-		Terminal:   Terminal{Scrollback: 10 << 20, Shell: nil, ConfirmClose: true, ExitAction: "close", ClipboardRead: false, CursorStyle: "block"},
+		Terminal:   Terminal{Scrollback: 10 << 20, Shell: nil, ConfirmClose: true, ExitAction: "close", ClipboardRead: false, CursorStyle: "block", Theme: ""},
 	}
 }
 

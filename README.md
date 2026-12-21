@@ -59,10 +59,12 @@ The app icon is `assets/Icon.svg`; NSGo packages a PNG, so `go generate .` (run 
 ## Command line
 
 ```sh
-xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window]
+xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window] [--list-themes]
 ```
 
 `--working-directory` (or `-d`) validates `DIR` in the launching process (relative paths and `~/` are resolved there) and opens the terminal in it. With an instance already running, `--new-tab` adds a tab with that directory to the last-used window (falling back to the most recently active live one), `--new-window` opens a new window, and `--working-directory` alone opens a new window; without a running instance any of them starts the main window in `DIR`. `--new-tab` and `--new-window` are mutually exclusive, and invalid flags or directories fail before a window opens. Bare `xtty` keeps its old behavior: a second launch opens a new window at home.
+
+`--list-themes` prints every available theme name (the bundled themes, files under `$XDG_CONFIG_HOME/xtty/themes`, and Ghostty's user themes), one per line, and exits without opening a window. It cannot be combined with the launch flags.
 
 Shell completions are generated on demand and installed by the Linux packages:
 
@@ -95,9 +97,10 @@ confirm_close = true    # ask before closing a terminal whose program still runs
 exit_action = "close"   # "close", "keep" or "restart" when the program exits
 clipboard_read = false  # let programs read the clipboard (OSC 52)
 cursor_style = "block"  # "block", "bar" or "underline"
+theme = ""              # "" keeps VS Code pair; theme name; or "light:Name,dark:Name"
 ```
 
-`theme` sets the app's light or dark appearance, following the desktop when empty. The terminal's own palette stays the bundled VS Code dark/light pair; the app chrome follows the desktop's accent and theme.
+`appearance.theme` sets the app's light or dark appearance, following the desktop when empty. `terminal.theme` chooses the terminal palette separately: empty keeps the bundled VS Code dark/light pair; a theme name (or absolute theme file path) applies to both appearances; `light:Name,dark:Name` picks by the effective light or dark appearance. Themes in `$XDG_CONFIG_HOME/xtty/themes` (`~/.config/xtty/themes` by default) take precedence, then Ghostty's user themes under `$XDG_CONFIG_HOME/ghostty/themes`, then the bundled themes; absolute theme file paths and a leading `~/` work too. `xtty --list-themes` lists the names, and `ghostty +list-themes` does too when Ghostty is installed. Only the terminal colors come from the theme; app chrome still follows the desktop accent and appearance, and window material tints the selected background. An unknown or invalid theme is reported as a config error: startup uses the defaults, and a live reload keeps the last good settings.
 
 Missing glyphs fall back through fontconfig on their own: you only name the main family.
 
@@ -139,7 +142,6 @@ Releases go through release-please: pushing to `master` maintains a release PR (
 
 ## Known limitations
 
-- The terminal's palette is fixed (VS Code dark/light); only the app's chrome follows the desktop accent and theme.
 - A `-channel store` Flatpak manifest needs `--filesystem=home` added to its `finish-args` by hand: a sandboxed terminal otherwise sees an empty home.
 - Session restore (reopening the tabs and splits of the last run) is planned; only the window size, maximized state and sidebar width survive a restart.
 - Splits are resized by dragging but not rearranged; a pane cannot be dragged into another tab yet.
