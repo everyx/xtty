@@ -21,6 +21,7 @@ func TestCommandFlags(t *testing.T) {
 		{flagWorkingDirectory, "d", usageWorkingDirectory},
 		{flagNewTab, "", usageNewTab},
 		{flagNewWindow, "", usageNewWindow},
+		{flagListThemes, "", usageListThemes},
 	} {
 		fl := root.Flags().Lookup(tc.name)
 		if fl == nil {
@@ -41,8 +42,12 @@ func TestCommandFlags(t *testing.T) {
 	if err := root.ParseFlags([]string{"-d", dir, "--new-tab"}); err != nil {
 		t.Fatal(err)
 	}
-	if f.dir != dir || !f.newTab || f.newWindow {
+	if f.dir != dir || !f.newTab || f.newWindow || f.listThemes {
 		t.Fatalf("parsed flags = %+v, want dir %q and --new-tab", f, dir)
+	}
+	root2, f2 := newCommand()
+	if err := root2.ParseFlags([]string{"--list-themes"}); err != nil || !f2.listThemes {
+		t.Fatalf("--list-themes parse = %+v, %v", f2, err)
 	}
 }
 
@@ -105,6 +110,7 @@ func TestHandleCLI(t *testing.T) {
 	for _, args := range [][]string{
 		{"--help"}, {"-h"}, {"help"},
 		{"--new-tab", "--help"}, {"-d", t.TempDir(), "--help"}, {"-new-tab", "--help"},
+		{"--list-themes", "--help"},
 	} {
 		var out, errOut bytes.Buffer
 		handled, err := HandleCLI(args, &out, &errOut)
@@ -116,6 +122,80 @@ func TestHandleCLI(t *testing.T) {
 	gotHandled, err := HandleCLI([]string{"completion", "bash"}, errWriter{}, errWriter{})
 	if !gotHandled || err == nil {
 		t.Fatalf("writer error: handled=%v err=%v, want handled with error", gotHandled, err)
+	}
+}
+
+func TestHandleCLIListThemes(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	for _, path := range []string{
+		filepath.Join(xdg, "xtty", "themes", "My Test Theme"),
+		filepath.Join(xdg, "ghostty", "themes", "Ghostty Theme"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("background = #102030\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(args []string, wantHandled bool, wantErr bool) string {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		handled, err := HandleCLI(args, &out, &errOut)
+		if handled != wantHandled || (err != nil) != wantErr {
+			t.Errorf("HandleCLI(%q) handled=%v err=%v, want handled=%v err=%v", args, handled, err, wantHandled, wantErr)
+		}
+		if errOut.Len() != 0 {
+			t.Errorf("HandleCLI(%q) wrote stderr %q", args, errOut.String())
+		}
+		return out.String()
+	}
+	for _, args := range [][]string{{"--list-themes"}, {"-list-themes"}, {"--list-themes=true"}, {"-list-themes=true"}} {
+		out := check(args, true, false)
+		if !strings.HasSuffix(out, "\n") {
+			t.Errorf("HandleCLI(%q) output does not end in newline", args)
+		}
+		lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+		for _, want := range []string{"Dracula", "Catppuccin Mocha", "My Test Theme", "Ghostty Theme"} {
+			if !contains(lines, want) {
+				t.Errorf("HandleCLI(%q) output missing %q", args, want)
+			}
+		}
+		for _, line := range lines {
+			if line == "" || strings.Contains(line, "\t") {
+				t.Errorf("HandleCLI(%q) output has malformed line %q", args, line)
+			}
+		}
+	}
+	for _, args := range [][]string{
+		{"--list-themes", "--new-tab"},
+		{"--list-themes", "--new-window"},
+		{"--list-themes", "-d", t.TempDir()},
+		{"--list-themes", "extra"},
+		{"--list-themes=maybe"},
+		{"-list-themes=maybe"},
+	} {
+		if out := check(args, true, true); out != "" {
+			t.Errorf("HandleCLI(%q) wrote stdout %q on error", args, out)
+		}
+	}
+	for _, args := range [][]string{
+		{"--list-themes=false"},
+		{"-list-themes=false"},
+		{"--list-themes=false", "--new-tab"},
+		{"-list-themes=false", "--new-tab"},
+		{"--d", "--list-themes"},
+		{"-working-directory", "--list-themes"},
+	} {
+		if out := check(args, false, false); out != "" {
+			t.Errorf("HandleCLI(%q) wrote stdout %q", args, out)
+		}
+	}
+	// The list propagates write errors like the completion commands.
+	var errOut bytes.Buffer
+	if handled, err := HandleCLI([]string{"--list-themes"}, errWriter{}, &errOut); !handled || err == nil {
+		t.Fatalf("writer error: handled=%v err=%v, want handled with error", handled, err)
 	}
 }
 
@@ -203,7 +283,7 @@ func TestDynamicCompletion(t *testing.T) {
 
 	// Every root flag is exposed to completion.
 	flags := runComplete(t, "-")
-	for _, want := range []string{"-d", "--working-directory", "--new-tab", "--new-window"} {
+	for _, want := range []string{"-d", "--working-directory", "--new-tab", "--new-window", "--list-themes"} {
 		if !contains(flags.items, want) {
 			t.Errorf("flag completion = %q, missing %q", flags.items, want)
 		}

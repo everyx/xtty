@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -294,10 +295,25 @@ func (a *App) launchableWorkspace(ws *Workspace) bool {
 }
 
 // Reload applies settings read from the file; a file that does not parse
-// keeps the settings in force.
+// keeps the settings in force and reports the error.
 func (a *App) Reload(c config.Config, err error) {
 	if err != nil {
+		fmt.Fprintln(os.Stderr, "xtty:", err)
 		return
 	}
 	a.SetConfig(c)
+}
+
+// ReloadAsync posts a watcher reload onto the app's UI scope, where config
+// signals and panels must run.
+func (a *App) ReloadAsync(c config.Config, err error) {
+	scope := a.appScope
+	if scope == nil {
+		scope = a.scope
+	}
+	if scope == nil {
+		a.Reload(c, err)
+		return
+	}
+	scope.Post(func() { a.Reload(c, err) })
 }

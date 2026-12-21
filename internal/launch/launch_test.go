@@ -75,6 +75,9 @@ func TestParseRejectsInvalidInput(t *testing.T) {
 		{"nonexistent", []string{"-d", filepath.Join(dir, "missing")}},
 		{"not directory", []string{"-d", file}},
 		{"both actions", []string{"--new-tab", "--new-window"}},
+		{"list themes", []string{"--list-themes"}},
+		{"legacy list themes", []string{"-list-themes"}},
+		{"list themes with launch flag", []string{"--list-themes", "--new-tab"}},
 		{"extra arg", []string{dir}},
 		{"extra after flags", []string{"--new-tab", dir}},
 	} {
@@ -124,6 +127,43 @@ func TestParseLegacyFlagForms(t *testing.T) {
 		got, ok, err := Parse(tc.args)
 		if err != nil || ok != tc.wantOK || got != tc.want {
 			t.Errorf("Parse(%q) = %+v, %v, %v; want %+v, %v", tc.args, got, ok, err, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func TestWantsListThemes(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"--list-themes"}, true},
+		{[]string{"-list-themes"}, true},
+		{[]string{"--list-themes=true"}, true},
+		{[]string{"--list-themes=1"}, true},
+		{[]string{"--list-themes=false"}, false},
+		{[]string{"-list-themes=false"}, false},
+		{[]string{"--list-themes=maybe"}, true},
+		{[]string{"--new-tab", "--list-themes"}, true},
+		{[]string{"--working-directory", "--list-themes"}, false},
+		{[]string{"-working-directory", "--list-themes"}, false},
+		{[]string{"--d", "--list-themes"}, false},
+		{[]string{"-d", "--list-themes"}, false},
+		{[]string{"--", "--list-themes"}, false},
+		{[]string{"--list-themes", "--", "x"}, true},
+	} {
+		if got := wantsListThemes(tc.args); got != tc.want {
+			t.Errorf("wantsListThemes(%q) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestParseListThemesFalseIsNotALaunchRequest(t *testing.T) {
+	if req, ok, err := Parse([]string{"--list-themes=false", "--new-tab"}); err != nil || !ok || req.Action != ActionNewTab {
+		t.Fatalf("--list-themes=false --new-tab = %+v, %v, %v", req, ok, err)
+	}
+	for _, args := range [][]string{{"--list-themes=false"}, {"-list-themes=false"}} {
+		if req, ok, err := Parse(args); err != nil || ok || req != (Request{}) {
+			t.Errorf("Parse(%q) = %+v, %v, %v; want no launch request", args, req, ok, err)
 		}
 	}
 }

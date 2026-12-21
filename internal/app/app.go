@@ -3,7 +3,10 @@
 package app
 
 import (
+	"fmt"
+	"os"
 	"reflect"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -19,6 +22,9 @@ type App struct {
 	// cfgValue is the settings until the scope makes cfg, the signal of them.
 	cfgValue config.Config
 	cfg      *core.Signal[config.Config]
+	// palettes is the resolved terminal palette pair for cfgValue. Stored
+	// atomically because config.Watch calls Reload off the UI goroutine.
+	palettes atomic.Pointer[terminalPalettes]
 	ws       *Workspace
 	scope    *core.Scope
 	// sessions owns the terminals and names new panels.
@@ -91,15 +97,37 @@ func (a *App) wsOfPanel(key string) *Workspace {
 
 // New makes the app with the settings cfg holds.
 func New(cfg config.Config) *App {
-	return &App{cfgValue: cfg, sessions: xtterm.NewManager()}
+	a := &App{cfgValue: cfg, sessions: xtterm.NewManager()}
+	p, err := resolveTerminalPalettes(cfg.Terminal.Theme)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "xtty:", err)
+		p = defaultTerminalPalettes()
+	}
+	a.palettes.Store(&p)
+	return a
+}
+
+// paletteSet returns the resolved palettes for reading from panel renders.
+func (a *App) paletteSet() terminalPalettes {
+	if p := a.palettes.Load(); p != nil {
+		return *p
+	}
+	return defaultTerminalPalettes()
 }
 
 // Config is the settings in force, a signal once the app runs so what reads
 // it renders again as they change; nil before.
 func (a *App) Config() *core.Signal[config.Config] { return a.cfg }
 
-// SetConfig applies settings read from the file.
+// SetConfig applies settings read from the file. A terminal theme that no
+// longer resolves keeps the settings in force and reports the error.
 func (a *App) SetConfig(c config.Config) {
+	p, err := resolveTerminalPalettes(c.Terminal.Theme)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "xtty:", err)
+		return
+	}
+	a.palettes.Store(&p)
 	a.cfgValue = c
 	if a.cfg != nil {
 		a.cfg.Set(c)

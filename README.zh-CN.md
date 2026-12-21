@@ -57,10 +57,12 @@ go run .                  # 从源码直接构建运行
 ## 命令行
 
 ```sh
-xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window]
+xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window] [--list-themes]
 ```
 
 `--working-directory`（或 `-d`）在启动进程里校验并解析 `DIR`（相对路径和 `~/` 都在那里展开），让终端在该目录打开。已有实例在运行时，`--new-tab` 会在最后一个在用的窗口里加一个该目录的标签（若该窗口已关闭，则取最近活跃的存活窗口），`--new-window` 开一个新窗口，只给 `--working-directory` 则开一个新窗口；没有运行中的实例时，这些参数都会让主窗口直接在 `DIR` 打开。`--new-tab` 与 `--new-window` 互斥，参数或目录无效时窗口不会打开并直接报错退出。裸 `xtty` 保持原行为：第二次启动在主目录开新窗口。
+
+`--list-themes` 会列出所有可用的主题名（内置主题、`$XDG_CONFIG_HOME/xtty/themes` 下的文件，以及 Ghostty 的用户主题），每行一个，然后退出，不打开窗口；不能和启动参数一起使用。
 
 shell 补全脚本按需生成，Linux 安装包会自动安装：
 
@@ -93,9 +95,10 @@ confirm_close = true    # 关闭仍有程序在跑的终端时先确认
 exit_action = "close"   # 程序退出后："close"、"keep" 或 "restart"
 clipboard_read = false  # 允许程序读剪贴板（OSC 52）
 cursor_style = "block"  # 默认光标形状："block"、"bar" 或 "underline"
+theme = ""              # "" 保留 VS Code 两套；主题名；或 "light:名称,dark:名称"
 ```
 
-`theme` 为空时跟随桌面决定明暗外观。终端自身配色固定为内置的 VS Code 深/浅两套；应用外壳跟随桌面的强调色与主题。
+`appearance.theme` 决定应用的明暗外观，为空时跟随桌面；`terminal.theme` 单独选择终端配色：为空保留内置 VS Code 深/浅两套；填写主题名（或主题文件的绝对路径）时明暗外观共用这一套；`light:名称,dark:名称` 按当前生效的明暗外观取用。主题优先从 `$XDG_CONFIG_HOME/xtty/themes`（默认 `~/.config/xtty/themes`）查找，其次是 Ghostty 用户主题目录 `$XDG_CONFIG_HOME/ghostty/themes`，最后是内置主题；也支持绝对路径和 `~/` 开头。可用 `xtty --list-themes` 查看名称，装了 Ghostty 也可用 `ghostty +list-themes`。主题只作用于终端配色，应用外壳仍跟随桌面的强调色与外观，窗口材质会按既有透明度给所选主题背景染色。未知或无效主题会报配置错误：启动时使用默认值，热重载时保留上一份生效的设置。
 
 缺失字形由 fontconfig 自动回退：你只需指定主字体。
 
@@ -137,7 +140,6 @@ xvfb-run -a go run .
 
 ## 已知限制
 
-- 终端配色固定（内置 VS Code 深/浅两套）；只有应用外壳跟随桌面的强调色与主题。
 - `-channel store` 生成的 Flatpak manifest 需要手动在 `finish-args` 里加 `--filesystem=home`，否则沙箱里的终端看到的是空的家目录。
 - 会话恢复（重启后恢复上次的标签与分屏布局）在计划中；目前只有窗口尺寸、最大化状态和侧栏宽度会保留。
 - 分屏可以拖动调整大小，但不能重新排列；窗格还不能拖到另一个标签。

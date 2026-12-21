@@ -41,11 +41,6 @@ func main() {
 	}
 	nsgo.Run(func(app *core.Scope) {
 		c, err := config.Load()
-		if err != nil {
-			// A broken file still starts, with the defaults, and the settings
-			// page shows the error once it opens.
-			fmt.Fprintln(os.Stderr, "xtty:", err)
-		}
 		a := xtty.New(c)
 		a.SetAppScope(app)
 		if initial != nil {
@@ -58,7 +53,7 @@ func main() {
 		// SetMainView it is too late for the window's first frame.
 		a.RestoreFrame(app)
 		if path, err := config.Path(); err == nil {
-			config.Watch(path, 500e6, a.Reload)
+			config.Watch(path, 500e6, a.ReloadAsync)
 		}
 		nsgo.SetMainView(app, a.Root)
 	}, nsgo.LaunchFiles(nil), nsgo.LaunchData(parseLaunch), nsgo.WindowSize(xtty.DefaultWindowWidth, xtty.DefaultWindowHeight), nsgo.WindowTitleBar(core.TitleBarHidden, xtty.TitleBarHeight),

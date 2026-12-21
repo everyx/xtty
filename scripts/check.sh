@@ -105,6 +105,13 @@ if ! grep -q '^completion' "$completion_tmp/complete"; then
   exit 1
 fi
 
+echo "== list themes (headless) =="
+env -u DISPLAY -u WAYLAND_DISPLAY CGO_ENABLED=0 XDG_CONFIG_HOME="$completion_tmp/xdg" go run . --list-themes > "$completion_tmp/themes"
+if ! grep -qx 'Dracula' "$completion_tmp/themes"; then
+  echo "xtty --list-themes did not include Dracula" >&2
+  exit 1
+fi
+
 echo "== completions script =="
 ./scripts/completions.sh "$completion_tmp/share"
 ./scripts/completions.sh "$completion_tmp/share"

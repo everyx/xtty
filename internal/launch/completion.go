@@ -21,10 +21,11 @@ func Completion(shell string) (string, error) {
 	return b.String(), nil
 }
 
-// HandleCLI handles Cobra's completion commands before nsgo.Run: the
-// `completion` subcommand and the hidden `__complete` / `__completeNoDesc`
-// commands called by generated scripts. It reports whether args were handled;
-// bad arguments return an error without writing to stdout.
+// HandleCLI handles Cobra's non-window commands before nsgo.Run: the
+// `completion` subcommand, `--list-themes`, help, and the hidden `__complete`
+// / `__completeNoDesc` commands called by generated scripts. It reports
+// whether args were handled; bad arguments return an error without writing to
+// stdout.
 func HandleCLI(args []string, stdout, stderr io.Writer) (handled bool, err error) {
 	if len(args) == 0 {
 		return false, nil
@@ -32,7 +33,7 @@ func HandleCLI(args []string, stdout, stderr io.Writer) (handled bool, err error
 	switch args[0] {
 	case "completion", "help", "-h", "--help", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
 	default:
-		if !wantsHelp(args) {
+		if !wantsHelp(args) && !wantsListThemes(args) {
 			return false, nil
 		}
 	}
