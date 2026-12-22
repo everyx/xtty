@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0](https://github.com/everyx/xtty/compare/v0.2.0...v0.3.0) (2026-12-22)
+
+
+### Features
+
+* **fullscreen:** add F11 fullscreen and hide the sidebar ([df35e96](https://github.com/everyx/xtty/commit/df35e96526fa5268de25faace03d5fe30a352c3f))
+* **theme:** add Ghostty palette selection and --list-themes ([2f925e6](https://github.com/everyx/xtty/commit/2f925e60196c9de0cd4cd316f7e1de917355e9a8))
+
+
+### Bug Fixes
+
+* **deps:** upgrade NSGo to main b271391cc ([d178b42](https://github.com/everyx/xtty/commit/d178b42e95b46d327445adbd34657d1ae2753bbe))
+* **deps:** upgrade NSGo to v0.7.1-nightly.20261218 ([04c0a9e](https://github.com/everyx/xtty/commit/04c0a9efacce6806ab6d864b0cf1a0093fec2c0c))
+* **hud:** report post-layout grid and announce size pill ([d3961d7](https://github.com/everyx/xtty/commit/d3961d7a5c72933046a827fd79a891a878af5c2c))
+
 ## [0.2.0](https://github.com/everyx/xtty/compare/v0.1.0...v0.2.0) (2026-12-18)
 
 
