@@ -2475,7 +2475,7 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 				return core.Style{Background: uiColors.Text(), Shadows: ui.FinOf(cx).Raised().Shadows}
 			},
 			Children: []core.Node{core.Text{ContentFunc: titleFunc, Style: ui.TypeCaption,
-				StyleFunc: ui.Colored(uiColors.Background)}}}
+				StyleFunc: func() core.Style { return core.Style{Color: uiColors.Background()} }}}}
 	}}
 	return core.View{TestID: "tab-" + t.key, Role: core.RoleTab, Label: t.key, Selected: selected, Tooltip: tip,
 		Desktop: core.DesktopViewProps{
@@ -2613,7 +2613,7 @@ func (w *Workspace) searchBar(cx *core.Scope) core.Node {
 		core.Show{When: func() bool { return countText() != "" },
 			Then: func(*core.Scope) core.Node {
 				return core.Text{ContentFunc: countText, TestID: "search-count",
-					Style: core.Style{FontSize: 12}, StyleFunc: ui.Colored(muted)}
+					Style: core.Style{FontSize: 12}, StyleFunc: func() core.Style { return core.Style{Color: muted()} }}
 			}},
 	}
 	// The three icon buttons sit edge to edge in their own group, like the
