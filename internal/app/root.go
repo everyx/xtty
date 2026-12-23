@@ -144,10 +144,11 @@ func (a *App) mayClose(ws *Workspace) bool {
 	return a.cfgValue.Terminal.ConfirmClose && ws.running()
 }
 
-// hookKeys binds the window's shortcuts: Control+Shift+T a tab, +W one
-// closed, +B the tab bar, +F the search bar, +N a window, Control+Tab the
-// next tab (with Shift the previous), and Ctrl+Alt with an arrow the panes
-// (Alt+arrows stay with the program: Pi binds Alt+Up/Down itself).
+// hookKeys binds the window's shortcuts: Mod+Shift+T a tab, +W one closed,
+// +B the tab bar, +F the search bar, +N a window, Mod+Tab the next tab (with
+// Shift the previous), and Mod+Alt with an arrow the panes (Alt+arrows stay
+// with the program: Pi binds Alt+Up/Down itself). Mod is NSGo's platform
+// modifier: Ctrl on Linux and Windows, Command on Apple platforms.
 //
 // They are key bindings, not a root OnKeyDown handler: a terminal with the
 // focus hears keys itself, and only a binding with KeyAlways reaches past it.
@@ -159,11 +160,11 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 		bind := func(key string, fn func()) {
 			cx.OnKeyWith(key, core.KeyOptions{When: core.KeyAlways}, fn)
 		}
-		bind("ctrl+shift+t", func() { a.newTabAfterActive(ws) })
-		bind("ctrl+shift+w", func() { a.requestCloseTab(cx, ws, ws.activeTab()) })
-		bind("ctrl+shift+b", ws.toggleSidebar)
-		bind("ctrl+shift+n", func() { a.newWindow() })
-		bind("ctrl+shift+f", ws.toggleSearch)
+		bind("mod+shift+t", func() { a.newTabAfterActive(ws) })
+		bind("mod+shift+w", func() { a.requestCloseTab(cx, ws, ws.activeTab()) })
+		bind("mod+shift+b", ws.toggleSidebar)
+		bind("mod+shift+n", func() { a.newWindow() })
+		bind("mod+shift+f", ws.toggleSearch)
 		// Escape cancels an active tab drag. The binding is permanent,
 		// so when nothing is dragging it must not swallow the key: it
 		// forwards a bare Esc to the active terminal instead (and a
@@ -184,18 +185,18 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 				}
 			}
 		})
-		bind("ctrl+tab", func() { ws.cycleTab(1) })
-		bind("ctrl+shift+tab", func() { ws.cycleTab(-1) })
-		bind("ctrl+pageup", func() { ws.cycleTab(-1) })
-		bind("ctrl+pagedown", func() { ws.cycleTab(1) })
+		bind("mod+tab", func() { ws.cycleTab(1) })
+		bind("mod+shift+tab", func() { ws.cycleTab(-1) })
+		bind("mod+pageup", func() { ws.cycleTab(-1) })
+		bind("mod+pagedown", func() { ws.cycleTab(1) })
 		for n := 1; n <= 8; n++ {
 			bind(fmt.Sprintf("alt+%d", n), func() { ws.gotoTab(n) })
 		}
 		bind("alt+9", func() { ws.gotoLastTab() })
-		bind("ctrl+alt+right", func() { a.focusDirection(ws, 1, 0) })
-		bind("ctrl+alt+down", func() { a.focusDirection(ws, 0, 1) })
-		bind("ctrl+alt+left", func() { a.focusDirection(ws, -1, 0) })
-		bind("ctrl+alt+up", func() { a.focusDirection(ws, 0, -1) })
+		bind("mod+alt+right", func() { a.focusDirection(ws, 1, 0) })
+		bind("mod+alt+down", func() { a.focusDirection(ws, 0, 1) })
+		bind("mod+alt+left", func() { a.focusDirection(ws, -1, 0) })
+		bind("mod+alt+up", func() { a.focusDirection(ws, 0, -1) })
 		bind("f11", func() { ws.toggleFullscreen(cx) })
 	})
 }

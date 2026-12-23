@@ -862,6 +862,32 @@ func TestTabBarToggleShortcut(t *testing.T) {
 	}
 }
 
+// TestModAliasFollowsPlatformKeyboard checks app bindings declared with
+// NSGo's mod alias use Command on Apple keyboards and leave Control alone,
+// while the Linux tests above keep matching Ctrl.
+func TestModAliasFollowsPlatformKeyboard(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("state assertions run headless; target tests use the view tree")
+	}
+	app, a := start(t, config.Default(), nsgotest.Environment(core.Environment{
+		OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanStartDrag: true, ReduceMotion: true}))
+	app.Key("mod+shift+t")
+	app.Settle()
+	if got := len(a.ws.tabs.Get()); got != 2 {
+		t.Fatalf("mod+shift+t on an Apple keyboard made %d tabs, want 2", got)
+	}
+	app.Key("ctrl+shift+b")
+	app.Settle()
+	if a.ws.collapsed.Get() {
+		t.Fatal("Control+Shift+B collapsed the tab bar on an Apple keyboard, want mod to be Command")
+	}
+	app.Key("mod+shift+b")
+	app.Settle()
+	if !a.ws.collapsed.Get() {
+		t.Fatal("mod+shift+b on an Apple keyboard did not collapse the tab bar")
+	}
+}
+
 // TestSplitShortcutsRemoved checks Ctrl+Shift+E/D no longer split while a
 // command palette (#49) replaces direct split shortcuts.
 func TestSplitShortcutsRemoved(t *testing.T) {
