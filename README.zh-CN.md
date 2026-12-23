@@ -121,6 +121,8 @@ theme = ""              # "" 保留 VS Code 两套；主题名；或 "light:名�
 | `F11` | 切换当前窗口全屏（全屏时隐藏侧栏） |
 | `Ctrl+Shift+F` | 显示/隐藏搜索条 |
 
+源码里这些快捷键使用 NSGo 的平台修饰键 `mod`：Linux 和 Windows 上是 `Ctrl`，Apple 平台上是 `Command`。xTTY 目前只支持 Linux，所以上表按 Linux 实际按键写作 `Ctrl`；将来若移植到 macOS，同一组绑定会变成 `Command`。
+
 同 Linux 上其他终端一样：`Ctrl+Shift+C` / `Ctrl+Shift+V` 复制粘贴，鼠标中键粘贴主选择区。
 
 ## 开发

@@ -1586,12 +1586,14 @@ func (w *Workspace) errorPanel(cx *core.Scope, key, msg string) core.Node {
 
 // appPassKeys are the single strokes the terminal leaves to the app while
 // its input has the focus: the window's shortcuts, or the terminal's own
-// bindings would take them first. They use core's key names.
+// bindings would take them first. They use core's key names, with mod as
+// NSGo's platform modifier (Ctrl on Linux and Windows, Command on Apple
+// platforms).
 var appPassKeys = []string{
-	"ctrl+shift+t", "ctrl+shift+w", "ctrl+shift+b", "ctrl+shift+n", "ctrl+shift+f",
-	"ctrl+tab", "ctrl+shift+tab", "ctrl+pageup", "ctrl+pagedown",
+	"mod+shift+t", "mod+shift+w", "mod+shift+b", "mod+shift+n", "mod+shift+f",
+	"mod+tab", "mod+shift+tab", "mod+pageup", "mod+pagedown",
 	"alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9",
-	"ctrl+alt+left", "ctrl+alt+right", "ctrl+alt+up", "ctrl+alt+down",
+	"mod+alt+left", "mod+alt+right", "mod+alt+up", "mod+alt+down",
 	"f11",
 }
 

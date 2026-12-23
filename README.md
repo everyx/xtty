@@ -123,6 +123,8 @@ Missing glyphs fall back through fontconfig on their own: you only name the main
 | `F11` | Toggle fullscreen for the active window (hides the sidebar) |
 | `Ctrl+Shift+F` | Show/hide the search bar |
 
+In the source these bindings use NSGo's platform modifier `mod`: `Ctrl` on Linux and Windows, `Command` on Apple platforms. xTTY targets Linux today, so the table shows the actual Linux keys; a future macOS port keeps the same bindings with `Command`.
+
 `Ctrl+Shift+C` / `Ctrl+Shift+V` copy and paste, and the middle click pastes the primary selection, as terminals on Linux do.
 
 ## Development
