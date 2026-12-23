@@ -220,6 +220,10 @@ func (a *App) NewWorkspace(cx *core.Scope, c config.Config) *Workspace {
 }
 
 func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspace {
+	return a.newWorkspaceWith(cx, c, xtterm.StartOptions{Dir: dir})
+}
+
+func (a *App) newWorkspaceWith(cx *core.Scope, c config.Config, opts xtterm.StartOptions) *Workspace {
 	w := &Workspace{app: a, scope: cx,
 		tabs:              core.NewSignalFunc(cx, nil, sameTabs),
 		active:            core.NewSignal(cx, ""),
@@ -263,7 +267,7 @@ func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspa
 			}
 		}
 	})
-	w.newTab(c, dir)
+	w.newTabWith(c, opts)
 	// A window is the last-used one while it has focus; launches asking
 	// for a new tab target it.
 	cx.Effect(func() {
@@ -622,18 +626,24 @@ func (w *Workspace) tabOfPanel(key string) *Tab {
 // when empty), and shows it. Programmatic and CLI launches use this;
 // user-initiated new-tab actions use newTabAfterActive.
 func (w *Workspace) newTab(c config.Config, dir string) *Tab {
-	return w.insertNewTab(c, dir, "")
+	return w.newTabWith(c, xtterm.StartOptions{Dir: dir})
+}
+
+// newTabWith appends a tab holding one terminal started with opts and shows
+// it.
+func (w *Workspace) newTabWith(c config.Config, opts xtterm.StartOptions) *Tab {
+	return w.insertNewTab(c, opts, "")
 }
 
 // newTabAfterActive inserts a tab immediately after the active tab, or
 // appends when there is no active tab, and shows it.
 func (w *Workspace) newTabAfterActive(c config.Config, dir string) *Tab {
-	return w.insertNewTab(c, dir, w.active.Get())
+	return w.insertNewTab(c, xtterm.StartOptions{Dir: dir}, w.active.Get())
 }
 
 // insertNewTab builds and shows a tab, inserting it after the tab named by
 // afterKey; an empty or unknown afterKey appends at the end.
-func (w *Workspace) insertNewTab(c config.Config, dir, afterKey string) *Tab {
+func (w *Workspace) insertNewTab(c config.Config, opts xtterm.StartOptions, afterKey string) *Tab {
 	key := w.app.sessions.NewKey()
 	t := &Tab{key: key, area: &dock.AreaRef{}, panels: map[string]dock.PanelOptions{},
 		activePanel: core.NewSignal(w.scope, key), refs: map[string]*terminal.Ref{key: &terminal.Ref{}},
@@ -645,7 +655,7 @@ func (w *Workspace) insertNewTab(c config.Config, dir, afterKey string) *Tab {
 	t.layout = core.NewSignalFunc(w.scope, l, func(a, b dock.Layout) bool { return reflect.DeepEqual(a, b) })
 	// A terminal that fails to start keeps its panel, which shows the error
 	// with a restart button, rather than leaving a blank window.
-	_, _ = w.app.NewTerminal(key, c, dir)
+	_, _ = w.app.NewTerminal(key, c, opts)
 	t.panels[key] = dock.PanelOptions{}
 	if len(w.tabs.Get()) > 0 {
 		w.animateTabList()

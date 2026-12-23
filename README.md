@@ -59,10 +59,12 @@ The app icon is `assets/Icon.svg`; NSGo packages a PNG, so `go generate .` (run 
 ## Command line
 
 ```sh
-xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window] [--list-themes]
+xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window] [--hold] [-e COMMAND [ARG...] | -- COMMAND [ARG...]] [--list-themes]
 ```
 
 `--working-directory` (or `-d`) validates `DIR` in the launching process (relative paths and `~/` are resolved there) and opens the terminal in it. With an instance already running, `--new-tab` adds a tab with that directory to the last-used window (falling back to the most recently active live one), `--new-window` opens a new window, and `--working-directory` alone opens a new window; without a running instance any of them starts the main window in `DIR`. `--new-tab` and `--new-window` are mutually exclusive, and invalid flags or directories fail before a window opens. Bare `xtty` keeps its old behavior: a second launch opens a new window at home.
+
+`-e COMMAND [ARG...]` (or `-- COMMAND [ARG...]`) runs that program in the new terminal instead of the configured shell, with the command's arguments passed through unchanged. The executable is resolved to an absolute path in the launching process (relative paths against `DIR` when given) and validated there, so a missing command fails before a window opens even when the running instance has a different `PATH` or working directory; `--hold` keeps the terminal's last screen after the program exits. The generated desktop entry advertises `X-TerminalArgExec`, `X-TerminalArgDir` and `X-TerminalArgHold`, so `xdg-terminal-exec` can select xTTY for `Terminal=true` applications such as htop.
 
 `--list-themes` prints every available theme name (the bundled themes, files under `$XDG_CONFIG_HOME/xtty/themes`, and Ghostty's user themes), one per line, and exits without opening a window. It cannot be combined with the launch flags.
 

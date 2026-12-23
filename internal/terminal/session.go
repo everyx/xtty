@@ -43,6 +43,11 @@ type Session struct {
 	// wantedDir is the directory the program was last started in, for a
 	// restart.
 	wantedDir string
+	// command is the explicit program and arguments from a launch request,
+	// or nil to use the configured shell; hold keeps the last screen after
+	// the program exits instead of following exit_action.
+	command []string
+	hold    bool
 	// onExit hears the program's exit code, on the scope's goroutine.
 	onExit func(code int)
 	// onNotify hears a program's desktop notification, on the scope's
@@ -100,6 +105,10 @@ func (s *Session) Exited() bool { return s.exited.Load() }
 
 // WantedDir is the directory the program was last started in.
 func (s *Session) WantedDir() string { return s.wantedDir }
+
+// HoldsOnExit reports whether this session keeps its last screen after its
+// program exits, instead of applying the configured exit_action.
+func (s *Session) HoldsOnExit() bool { return s.hold }
 
 // Running reports whether the program still runs: it has a terminal that has
 // not exited, and is not at a prompt.
@@ -175,8 +184,10 @@ func (s *Session) releaseSlaveFor(gen uint64) {
 }
 
 // start runs the program, replacing one that ended.
-func (s *Session) start(cx *core.Scope, c config.Config, dir string, onExit func(code int), onNotify func(title, body string)) error {
+func (s *Session) start(cx *core.Scope, c config.Config, dir string, command []string, hold bool, onExit func(code int), onNotify func(title, body string)) error {
 	s.wantedDir = dir
+	s.command = append([]string(nil), command...)
+	s.hold = hold
 	s.onExit = onExit
 	s.onNotify = onNotify
 	s.atPrompt.Store(false)
@@ -190,8 +201,12 @@ func (s *Session) start(cx *core.Scope, c config.Config, dir string, onExit func
 	if oldSlave != nil {
 		_ = oldSlave.Close()
 	}
+	program := s.command
+	if len(program) == 0 {
+		program = c.Terminal.Shell
+	}
 	opts := terminal.Options{
-		Command: c.Terminal.Shell,
+		Command: program,
 		// Declare the terminal's identity the way Ghostty does: our core
 		// is libghostty-vt, so its capabilities (Kitty graphics and
 		// keyboard protocols, truecolor) are real, and programs that gate
@@ -280,16 +295,26 @@ func (m *Manager) Get(key string) (*Session, bool) {
 	return s, ok
 }
 
-// Start makes session key and runs the configured shell in dir (the home
-// directory when empty). A start that fails keeps the session, with the error,
-// so the pane shows it and offers a restart.
-func (m *Manager) Start(cx *core.Scope, key string, c config.Config, dir string, onExit func(code int), onNotify func(title, body string)) (*Session, error) {
+// StartOptions say how a terminal starts: Dir is the working directory (the
+// home directory when empty), Command overrides the configured shell when
+// non-empty, and Hold keeps the last screen after the program exits instead
+// of applying exit_action.
+type StartOptions struct {
+	Dir     string
+	Command []string
+	Hold    bool
+}
+
+// Start makes session key and runs opts.Command, or the configured shell in
+// opts.Dir (the home directory when empty). A start that fails keeps the
+// session, with the error, so the pane shows it and offers a restart.
+func (m *Manager) Start(cx *core.Scope, key string, c config.Config, opts StartOptions, onExit func(code int), onNotify func(title, body string)) (*Session, error) {
 	s := newSession(cx)
-	s.dir.Set(InitialDir(dir))
+	s.dir.Set(InitialDir(opts.Dir))
 	m.mu.Lock()
 	m.sessions[key] = s
 	m.mu.Unlock()
-	err := s.start(cx, c, dir, onExit, onNotify)
+	err := s.start(cx, c, opts.Dir, opts.Command, opts.Hold, onExit, onNotify)
 	if err != nil {
 		s.err.Set(err.Error())
 	}
@@ -303,7 +328,7 @@ func (m *Manager) Restart(cx *core.Scope, key string, c config.Config) error {
 		return os.ErrNotExist
 	}
 	s.Close()
-	return s.start(cx, c, s.wantedDir, s.onExit, s.onNotify)
+	return s.start(cx, c, s.wantedDir, s.command, s.hold, s.onExit, s.onNotify)
 }
 
 // Discard ends session key's program and forgets the session.

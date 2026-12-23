@@ -21,6 +21,7 @@ func TestCommandFlags(t *testing.T) {
 		{flagWorkingDirectory, "d", usageWorkingDirectory},
 		{flagNewTab, "", usageNewTab},
 		{flagNewWindow, "", usageNewWindow},
+		{flagHold, "", usageHold},
 		{flagListThemes, "", usageListThemes},
 	} {
 		fl := root.Flags().Lookup(tc.name)
@@ -42,12 +43,16 @@ func TestCommandFlags(t *testing.T) {
 	if err := root.ParseFlags([]string{"-d", dir, "--new-tab"}); err != nil {
 		t.Fatal(err)
 	}
-	if f.dir != dir || !f.newTab || f.newWindow || f.listThemes {
+	if f.dir != dir || !f.newTab || f.newWindow || f.hold || f.listThemes {
 		t.Fatalf("parsed flags = %+v, want dir %q and --new-tab", f, dir)
 	}
 	root2, f2 := newCommand()
 	if err := root2.ParseFlags([]string{"--list-themes"}); err != nil || !f2.listThemes {
 		t.Fatalf("--list-themes parse = %+v, %v", f2, err)
+	}
+	root3, f3 := newCommand()
+	if err := root3.ParseFlags([]string{"--hold"}); err != nil || !f3.hold {
+		t.Fatalf("--hold parse = %+v, %v", f3, err)
 	}
 }
 
@@ -103,6 +108,14 @@ func TestHandleCLI(t *testing.T) {
 	check(nil, false, "", false)
 	check([]string{}, false, "", false)
 	check([]string{"--new-tab"}, false, "", false)
+	check([]string{"--hold"}, false, "", false)
+	check([]string{"-e", "true", "--help"}, false, "", false)
+	check([]string{"-e", "true", "--list-themes"}, false, "", false)
+	check([]string{"--list-themes", "-e", "true"}, true, "", true)
+	var helpOut, helpErr bytes.Buffer
+	if handled, err := HandleCLI([]string{"--help", "-e", "true"}, &helpOut, &helpErr); !handled || err != nil || helpOut.Len() == 0 {
+		t.Errorf("HandleCLI(--help -e) handled=%v err=%v stdout=%q", handled, err, helpOut.String())
+	}
 	check([]string{"completion"}, true, "", true)
 	check([]string{"completion", "nope"}, true, "", true)
 	check([]string{"completion", "bash", "extra"}, true, "", true)
@@ -171,7 +184,11 @@ func TestHandleCLIListThemes(t *testing.T) {
 	for _, args := range [][]string{
 		{"--list-themes", "--new-tab"},
 		{"--list-themes", "--new-window"},
+		{"--list-themes", "--hold"},
 		{"--list-themes", "-d", t.TempDir()},
+		{"--list-themes", "-e", "true"},
+		{"--list-themes", "--"},
+		{"--list-themes", "--hold=false"},
 		{"--list-themes", "extra"},
 		{"--list-themes=maybe"},
 		{"-list-themes=maybe"},
@@ -283,7 +300,7 @@ func TestDynamicCompletion(t *testing.T) {
 
 	// Every root flag is exposed to completion.
 	flags := runComplete(t, "-")
-	for _, want := range []string{"-d", "--working-directory", "--new-tab", "--new-window", "--list-themes"} {
+	for _, want := range []string{"-d", "--working-directory", "--new-tab", "--new-window", "--hold", "--list-themes"} {
 		if !contains(flags.items, want) {
 			t.Errorf("flag completion = %q, missing %q", flags.items, want)
 		}

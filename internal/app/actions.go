@@ -7,6 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 
 	"xtty/internal/i18n"
+	xtterm "xtty/internal/terminal"
 )
 
 // newTabAfterActive opens a terminal in a new tab immediately after the
@@ -22,13 +23,19 @@ func (a *App) newTabAfterActive(w *Workspace) {
 // addTab opens a terminal in a new tab of w in dir, or the window's active
 // directory when dir is empty.
 func (a *App) addTab(w *Workspace, dir string) *Tab {
+	return a.addTabWith(w, xtterm.StartOptions{Dir: dir})
+}
+
+// addTabWith opens a terminal in a new tab of w using opts; an empty opts.Dir
+// uses the window's active directory.
+func (a *App) addTabWith(w *Workspace, opts xtterm.StartOptions) *Tab {
 	if w == nil {
 		return nil
 	}
-	if dir == "" {
-		dir = w.activeDir()
+	if opts.Dir == "" {
+		opts.Dir = w.activeDir()
 	}
-	return w.newTab(a.cfgValue, dir)
+	return w.newTabWith(a.cfgValue, opts)
 }
 
 // split splits the active tab's focused terminal's group: beside it when
@@ -63,7 +70,7 @@ func (a *App) splitPaneAt(cx *core.Scope, w *Workspace, t *Tab, key string, plac
 		return
 	}
 	newKey := a.sessions.NewKey()
-	_, _ = a.NewTerminal(newKey, a.cfgValue, w.panelDir(key))
+	_, _ = a.NewTerminal(newKey, a.cfgValue, xtterm.StartOptions{Dir: w.panelDir(key)})
 	t.panels[newKey] = dock.PanelOptions{}
 	t.parents[newKey] = key
 	t.refs[newKey] = &terminal.Ref{}
