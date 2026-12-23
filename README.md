@@ -113,8 +113,7 @@ Missing glyphs fall back through fontconfig on their own: you only name the main
 |---|---|
 | `Ctrl+Shift+T` | New tab |
 | `Ctrl+Shift+W` | Close the active tab (asking first while a program runs) |
-| `Ctrl+Shift+E` | Split right in the tab |
-| `Ctrl+Shift+D` | Split down in the tab |
+| `Ctrl+Shift+B` | Show/hide the tab bar |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / next tab |
 | `Alt+1` … `Alt+8` | Go to tab 1–8 (the last one if there are fewer) |
