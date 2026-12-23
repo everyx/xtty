@@ -29,6 +29,7 @@
 - **配置文件**：手改 `~/.config/xtty/config.toml`——首次运行会生成带注释的文件，保存后即热重载。暂时没有设置界面；配置面仍在变动中。
 - **多窗口**：每个窗口有自己的标签与分屏。`F11` 切换当前窗口的原生全屏；全屏时隐藏侧栏，退出后恢复进入前的展开或折叠状态。
 - **通知**：程序可通过 OSC 9 与 OSC 777 发桌面通知。
+- **桌面启动集成**：`.deb` 与 Arch 包声明 `X-TerminalArgExec`、`X-TerminalArgDir` 与 `X-TerminalArgHold` 供 `xdg-terminal-exec` 使用，并声明 `Implements=org.freedesktop.Terminal1`、`DBusActivatable=true` 及 D-Bus 激活服务以支持 Terminal Intent（`org.freedesktop.Terminal1.LaunchCommand`）。AppImage 因为无法向宿主安装 D-Bus 激活服务，保留 Exec 启动和 `X-TerminalArg*` 键。
 - **窗口材质**：合成器可用的 Linux 上，终端、侧栏与标题栏背后透出 Mica 材质；合成器不支持模糊时回退为不透明。材质始终开启，没有配置项。
 - **剪贴板**：程序可写入剪贴板（OSC 52）；读取默认关闭，需 `clipboard_read = true`，以免程序读走你刚复制到别处的其他内容。
 - **光标形状**：`cursor_style` 选择默认光标——块状、`bar`（竖线插入符）或下划线——改文件即对存活终端热切换，不重启程序。程序运行时仍可发出自己的光标形状序列。
@@ -40,7 +41,7 @@
 - Go 1.27.5 或更新版本
 - GTK 4.14+、Pango 与 Cairo（NSGo 的 Linux 后端）
 
-`go tool nsgo build` 生成的 `.deb`、Arch 包与 `.AppImage` 自带 `libghostty-vt`，目标机器不需要 Go 工具链。
+`./scripts/build.sh` 生成的 `.deb`、Arch 包与 `.AppImage` 自带 `libghostty-vt`，目标机器不需要 Go 工具链。
 
 ## 构建与运行
 
