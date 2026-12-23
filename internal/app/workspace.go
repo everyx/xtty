@@ -1588,7 +1588,7 @@ func (w *Workspace) errorPanel(cx *core.Scope, key, msg string) core.Node {
 // its input has the focus: the window's shortcuts, or the terminal's own
 // bindings would take them first. They use core's key names.
 var appPassKeys = []string{
-	"ctrl+shift+t", "ctrl+shift+w", "ctrl+shift+e", "ctrl+shift+d", "ctrl+shift+n", "ctrl+shift+f",
+	"ctrl+shift+t", "ctrl+shift+w", "ctrl+shift+b", "ctrl+shift+n", "ctrl+shift+f",
 	"ctrl+tab", "ctrl+shift+tab", "ctrl+pageup", "ctrl+pagedown",
 	"alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9",
 	"ctrl+alt+left", "ctrl+alt+right", "ctrl+alt+up", "ctrl+alt+down",
@@ -1759,6 +1759,16 @@ func toggleIcon(collapsed bool) func() *core.SVG {
 	return lucide.PanelLeftClose
 }
 
+// toggleSidebar shows or hides the tab bar. Fullscreen and sidebar
+// transitions lock it, so the toggle and its shortcut ignore those states.
+func (w *Workspace) toggleSidebar() {
+	if w.sidebarLocked() {
+		return
+	}
+	w.topHover.Set(false)
+	w.collapsed.Update(func(b bool) bool { return !b })
+}
+
 // toggleButton shows or hides the tab bar: the button at the window's top
 // left, which stays there while the bar does.
 func (w *Workspace) toggleButton(cx *core.Scope) core.Node {
@@ -1768,13 +1778,7 @@ func (w *Workspace) toggleButton(cx *core.Scope) core.Node {
 	}
 	return ui.IconButton{Icon: toggleIcon(w.collapsed.Get()), Label: label, TestID: "tab-bar-toggle",
 		Size: shellButtonSize, IconSize: shellIconSize, Tint: func() core.Color { return cx.Palette().Text },
-		OnPress: func() {
-			if w.sidebarLocked() {
-				return
-			}
-			w.topHover.Set(false)
-			w.collapsed.Update(func(b bool) bool { return !b })
-		}}
+		OnPress: w.toggleSidebar}
 }
 
 // tabBar is the window's one tab bar, fixed on the left: its controls, the

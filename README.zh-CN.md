@@ -111,8 +111,7 @@ theme = ""              # "" 保留 VS Code 两套；主题名；或 "light:名�
 |---|---|
 | `Ctrl+Shift+T` | 新建标签 |
 | `Ctrl+Shift+W` | 关闭当前标签（有程序在跑时先确认） |
-| `Ctrl+Shift+E` | 向右分屏 |
-| `Ctrl+Shift+D` | 向下分屏 |
+| `Ctrl+Shift+B` | 显示/隐藏标签栏 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下个 / 上个标签 |
 | `Ctrl+PageUp` / `Ctrl+PageDown` | 上个 / 下个标签 |
 | `Alt+1` … `Alt+8` | 跳到第 1–8 个标签（标签更少时停在最后一个） |

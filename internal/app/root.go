@@ -145,7 +145,7 @@ func (a *App) mayClose(ws *Workspace) bool {
 }
 
 // hookKeys binds the window's shortcuts: Control+Shift+T a tab, +W one
-// closed, +E and +D splits, +F the search bar, +N a window, Control+Tab the
+// closed, +B the tab bar, +F the search bar, +N a window, Control+Tab the
 // next tab (with Shift the previous), and Ctrl+Alt with an arrow the panes
 // (Alt+arrows stay with the program: Pi binds Alt+Up/Down itself).
 //
@@ -161,8 +161,7 @@ func (a *App) hookKeys(cx *core.Scope, ws *Workspace) {
 		}
 		bind("ctrl+shift+t", func() { a.newTabAfterActive(ws) })
 		bind("ctrl+shift+w", func() { a.requestCloseTab(cx, ws, ws.activeTab()) })
-		bind("ctrl+shift+e", func() { a.split(cx, ws, true) })
-		bind("ctrl+shift+d", func() { a.split(cx, ws, false) })
+		bind("ctrl+shift+b", ws.toggleSidebar)
 		bind("ctrl+shift+n", func() { a.newWindow() })
 		bind("ctrl+shift+f", ws.toggleSearch)
 		// Escape cancels an active tab drag. The binding is permanent,

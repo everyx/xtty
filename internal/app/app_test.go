@@ -840,6 +840,44 @@ func TestTabBarToggle(t *testing.T) {
 	}
 }
 
+// TestTabBarToggleShortcut checks Ctrl+Shift+B toggles the tab bar folded
+// state the same way the toggle button does.
+func TestTabBarToggleShortcut(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("state assertions run headless; target tests use the view tree")
+	}
+	app, a := start(t, config.Default(), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, ReduceMotion: true}))
+	if a.ws.collapsed.Get() {
+		t.Fatal("the tab bar starts collapsed")
+	}
+	app.Key("ctrl+shift+b")
+	app.Settle()
+	if !a.ws.collapsed.Get() {
+		t.Fatal("Ctrl+Shift+B did not collapse the tab bar")
+	}
+	app.Key("ctrl+shift+b")
+	app.Settle()
+	if a.ws.collapsed.Get() {
+		t.Fatal("Ctrl+Shift+B did not expand the tab bar")
+	}
+}
+
+// TestSplitShortcutsRemoved checks Ctrl+Shift+E/D no longer split while a
+// command palette (#49) replaces direct split shortcuts.
+func TestSplitShortcutsRemoved(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("state assertions run headless; target tests use the view tree")
+	}
+	app, a := start(t, config.Default())
+	for _, key := range []string{"ctrl+shift+e", "ctrl+shift+d"} {
+		app.Key(key)
+		app.Settle()
+		if got := len(a.ws.activeTab().panels); got != 1 {
+			t.Fatalf("%s split the active tab into %d panes, want 1 (see #49)", key, got)
+		}
+	}
+}
+
 // TestFoldedTitlebarSwallowsPresses checks the folded title bar and its hot
 // strip take presses themselves, so a click there cannot land in the
 // terminal underneath: the views must register press events, and the bar
