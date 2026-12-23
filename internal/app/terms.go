@@ -8,17 +8,18 @@ import (
 	xtterm "xtty/internal/terminal"
 )
 
-// NewTerminal starts a terminal for panel key, running the configured shell
-// in dir (the home directory when empty). A start that fails keeps the panel's
-// state, with the error, so the pane shows it and offers a restart.
+// NewTerminal starts a terminal for panel key with opts, running the
+// configured shell in opts.Dir when opts.Command is empty. A start that fails
+// keeps the panel's state, with the error, so the pane shows it and offers a
+// restart.
 //
 // The session's callbacks post to the app anchor scope and resolve their
 // owner workspace at fire time (wsOfPanel): a terminal outlives the build
 // that created it and, once tabs can move between windows, the workspace
 // that started it too. Capturing either scope or workspace here would
 // silently drop every later callback once that workspace died.
-func (a *App) NewTerminal(key string, c config.Config, dir string) (*xtterm.Session, error) {
-	return a.sessions.Start(a.anchorScope(), key, c, dir, func(code int) { a.exited(key, code) },
+func (a *App) NewTerminal(key string, c config.Config, opts xtterm.StartOptions) (*xtterm.Session, error) {
+	return a.sessions.Start(a.anchorScope(), key, c, opts, func(code int) { a.exited(key, code) },
 		func(title, body string) { a.notify(key, title, body) })
 }
 
@@ -45,6 +46,11 @@ func (a *App) restartPanel(key string) {
 func (a *App) exited(key string, code int) {
 	ts, ok := a.Terminal(key)
 	if !ok {
+		return
+	}
+	// A launch asking to hold the terminal keeps its last screen regardless
+	// of exit_action.
+	if ts.HoldsOnExit() {
 		return
 	}
 	ws := a.wsOfPanel(key)

@@ -11,6 +11,7 @@ import (
 	"xtty/internal/config"
 	"xtty/internal/i18n"
 	xtlaunch "xtty/internal/launch"
+	xtterm "xtty/internal/terminal"
 )
 
 // Root renders the main window. It is a Main: the platform builds it again as
@@ -49,7 +50,7 @@ func (a *App) init(cx *core.Scope) {
 			if err != nil {
 				return
 			}
-			if a.initial != nil && req == *a.initial {
+			if a.initial != nil && req.Equal(*a.initial) {
 				a.initial = nil
 				return
 			}
@@ -62,11 +63,11 @@ func (a *App) init(cx *core.Scope) {
 	// every secondary window with it).
 	a.appScope.SetShutdownMode(core.ShutdownOnLastWindowClose)
 	cx.Effect(func() { a.applyPresentation(cx) })
-	dir := ""
+	var start xtterm.StartOptions
 	if a.initial != nil {
-		dir = a.initial.Dir
+		start = xtterm.StartOptions{Dir: a.initial.Dir, Command: a.initial.Command, Hold: a.initial.Hold}
 	}
-	a.ws = a.newWorkspace(cx, a.cfg.Get(), dir)
+	a.ws = a.newWorkspaceWith(cx, a.cfg.Get(), start)
 }
 
 // windowView is one window: its workspace and the shortcuts of its chrome.
@@ -239,15 +240,14 @@ func (a *App) openWindow(source *Workspace, content func(wx *core.Scope) core.No
 }
 
 // newWindow opens another window, its own workspace of terminals.
-func (a *App) newWindow() { a.newWindowIn("") }
+func (a *App) newWindow() { a.newWindowWith(xtterm.StartOptions{}) }
 
-// newWindowIn opens another window whose first terminal starts in dir (or
-// the home directory when empty).
-func (a *App) newWindowIn(dir string) {
+// newWindowWith opens another window whose first terminal starts with opts.
+func (a *App) newWindowWith(opts xtterm.StartOptions) {
 	cfg := a.cfg.Get()
 	source := a.lastUsedWorkspace()
 	a.openWindow(source, func(wx *core.Scope) core.Node {
-		ws := a.newWorkspace(wx, cfg, dir)
+		ws := a.newWorkspaceWith(wx, cfg, opts)
 		return a.windowView(wx, ws)
 	})
 }
@@ -255,19 +255,20 @@ func (a *App) newWindowIn(dir string) {
 // handleLaunch applies a second-launch request from the running instance:
 // new-tab targets the last-used window, everything else opens a window.
 func (a *App) handleLaunch(req xtlaunch.Request) {
+	opts := xtterm.StartOptions{Dir: req.Dir, Command: req.Command, Hold: req.Hold}
 	if req.Action == xtlaunch.ActionNewTab {
 		w := a.lastUsedWorkspace()
 		if w == nil {
-			a.newWindowIn(req.Dir)
+			a.newWindowWith(opts)
 			return
 		}
-		if t := a.addTab(w, req.Dir); t != nil {
+		if t := a.addTabWith(w, opts); t != nil {
 			w.focusPanel(t, t.activePanel.Get())
 			w.focusWindow()
 		}
 		return
 	}
-	a.newWindowIn(req.Dir)
+	a.newWindowWith(opts)
 }
 
 // lastUsedWorkspace returns the window most recently active, falling back

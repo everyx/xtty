@@ -2878,6 +2878,123 @@ func TestInitialLaunchWithActionStillOpensOneMainWindow(t *testing.T) {
 	}
 }
 
+// TestInitialLaunchCommandAndHold checks an explicit command runs in the
+// first tab, in the requested directory, and --hold keeps the tab after the
+// command exits even though exit_action is close.
+func TestInitialLaunchCommandAndHold(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "run.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf 'XTTY_COMMAND_%s\\n' \"$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	req, ok, err := xtlaunch.Parse([]string{"-d", dir, "--hold", "-e", "./run.sh", "OK"})
+	if err != nil || !ok {
+		t.Fatalf("Parse = %+v, %v, %v", req, ok, err)
+	}
+	if req.Command[0] != script || req.Command[1] != "OK" {
+		t.Fatalf("resolved command = %q, want %q with OK", req.Command, script)
+	}
+	app, a := startWithWindowsLaunch(t, config.Default(), &req)
+	if got := len(a.workspaces); got != 1 {
+		t.Fatalf("workspaces = %d after initial command launch, want 1", got)
+	}
+	tab := a.ws.tabs.Get()[0]
+	if got := tabWantedDir(t, a, tab); got != dir {
+		t.Fatalf("command terminal dir = %q, want %q", got, dir)
+	}
+	ts, ok := a.Terminal(tab.activePanel.Get())
+	if !ok {
+		t.Fatal("no terminal for command tab")
+	}
+	if !ts.HoldsOnExit() {
+		t.Fatal("command terminal does not hold on exit")
+	}
+	app.WaitUntil(5*time.Second, func() bool {
+		return ts.Term() != nil && strings.Contains(ts.Term().Text(), "XTTY_COMMAND_OK")
+	})
+	app.WaitUntil(5*time.Second, func() bool { return ts.Exited() })
+	app.Settle()
+	if len(a.workspaces) != 1 || len(a.ws.tabs.Get()) != 1 {
+		t.Fatalf("held command closed its tab: workspaces=%d tabs=%d", len(a.workspaces), len(a.ws.tabs.Get()))
+	}
+	if !app.Exists("id:terminal-" + tab.activePanel.Get()) {
+		t.Fatal("held command's terminal disappeared")
+	}
+	// The backend delivers the first-launch payload too; it must compare the
+	// command and hold fields and consume the payload rather than open another
+	// window.
+	payload, err := req.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Launch(nsgotest.Launch{Data: payload})
+	app.Settle()
+	if len(a.workspaces) != 1 || len(a.ws.tabs.Get()) != 1 {
+		t.Fatalf("initial command payload opened another window or tab: workspaces=%d tabs=%d", len(a.workspaces), len(a.ws.tabs.Get()))
+	}
+}
+
+// TestRestartCommandPreservesCommandAndHold checks restarting a command
+// session runs the same resolved command and keeps hold on its next exit.
+func TestRestartCommandPreservesCommandAndHold(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "run.sh")
+	count := filepath.Join(dir, "count")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf x >> \"$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	req, ok, err := xtlaunch.Parse([]string{"-d", dir, "--hold", "-e", "./run.sh", count})
+	if err != nil || !ok {
+		t.Fatalf("Parse = %+v, %v, %v", req, ok, err)
+	}
+	app, a := startWithWindowsLaunch(t, config.Default(), &req)
+	tab := a.ws.tabs.Get()[0]
+	key := tab.activePanel.Get()
+	ts, ok := a.Terminal(key)
+	if !ok || !ts.HoldsOnExit() {
+		t.Fatal("command terminal missing or does not hold on exit")
+	}
+	readCount := func() string {
+		b, _ := os.ReadFile(count)
+		return string(b)
+	}
+	app.WaitUntil(5*time.Second, func() bool { return ts.Exited() && readCount() == "x" })
+	app.Post(func() { a.restartPanel(key) })
+	app.WaitUntil(5*time.Second, func() bool { return ts.Exited() && readCount() == "xx" })
+	app.Settle()
+	if len(a.ws.tabs.Get()) != 1 || !ts.HoldsOnExit() {
+		t.Fatalf("restarted command did not keep hold or tab: tabs=%d hold=%v", len(a.ws.tabs.Get()), ts.HoldsOnExit())
+	}
+}
+
+// TestSecondLaunchCommandUsesLaunchData checks a later launch with a command
+// starts it in a new tab and keeps it when --hold is set.
+func TestSecondLaunchCommandUsesLaunchData(t *testing.T) {
+	app, a := startWithWindows(t, config.Default())
+	dir := t.TempDir()
+	app.Launch(nsgotest.Launch{Data: mustLaunchPayload(t, "-d", dir, "--new-tab", "--hold", "-e", "/bin/sh", "-c", "printf 'XTTY_TAB_COMMAND\\n'")})
+	app.Settle()
+	if got := len(a.ws.tabs.Get()); got != 2 {
+		t.Fatalf("tabs after command launch = %d, want 2", got)
+	}
+	tab := a.ws.activeTab()
+	if got := tabWantedDir(t, a, tab); got != dir {
+		t.Fatalf("command tab dir = %q, want %q", got, dir)
+	}
+	ts, ok := a.Terminal(tab.activePanel.Get())
+	if !ok {
+		t.Fatal("no terminal for command tab")
+	}
+	app.WaitUntil(5*time.Second, func() bool {
+		return ts.Term() != nil && strings.Contains(ts.Term().Text(), "XTTY_TAB_COMMAND")
+	})
+	app.WaitUntil(5*time.Second, func() bool { return ts.Exited() })
+	app.Settle()
+	if got := len(a.ws.tabs.Get()); got != 2 {
+		t.Fatalf("held second-launch command closed its tab: tabs=%d", got)
+	}
+}
+
 // TestSecondLaunchNewTabTargetsLastUsedWindow switches window lifecycles to
 // verify --new-tab lands in the last-used window with the requested dir.
 func TestSecondLaunchNewTabTargetsLastUsedWindow(t *testing.T) {

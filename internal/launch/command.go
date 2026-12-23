@@ -17,11 +17,13 @@ const (
 	flagWorkingDirectory = "working-directory"
 	flagNewTab           = "new-tab"
 	flagNewWindow        = "new-window"
+	flagHold             = "hold"
 	flagListThemes       = "list-themes"
 
 	usageWorkingDirectory = "open the terminal in DIR"
 	usageNewTab           = "open a new tab in the last-used window"
 	usageNewWindow        = "open a new window"
+	usageHold             = "keep the terminal open after its program exits"
 	usageListThemes       = "list the terminal themes and exit"
 )
 
@@ -40,6 +42,7 @@ type launchFlags struct {
 	dir        string
 	newTab     bool
 	newWindow  bool
+	hold       bool
 	listThemes bool
 }
 
@@ -48,7 +51,7 @@ type launchFlags struct {
 func newCommand() (*cobra.Command, *launchFlags) {
 	f := &launchFlags{}
 	root := &cobra.Command{
-		Use:               "xtty",
+		Use:               "xtty [flags] [-e COMMAND [ARG...] | -- COMMAND [ARG...]]",
 		Short:             "A terminal emulator for Linux",
 		Args:              cobra.NoArgs,
 		SilenceUsage:      true,
@@ -59,8 +62,8 @@ func newCommand() (*cobra.Command, *launchFlags) {
 			if !f.listThemes {
 				return cmd.Help()
 			}
-			if cmd.Flags().Changed(flagWorkingDirectory) || cmd.Flags().Changed(flagNewTab) || cmd.Flags().Changed(flagNewWindow) {
-				return errors.New("--list-themes cannot be combined with --working-directory, --new-tab or --new-window")
+			if cmd.Flags().Changed(flagWorkingDirectory) || cmd.Flags().Changed(flagNewTab) || cmd.Flags().Changed(flagNewWindow) || cmd.Flags().Changed(flagHold) {
+				return errors.New("--list-themes cannot be combined with launch options")
 			}
 			for _, name := range config.ThemeNames() {
 				if _, err := fmt.Fprintln(cmd.OutOrStdout(), name); err != nil {
@@ -73,6 +76,7 @@ func newCommand() (*cobra.Command, *launchFlags) {
 	root.Flags().StringVarP(&f.dir, flagWorkingDirectory, "d", "", usageWorkingDirectory)
 	root.Flags().BoolVar(&f.newTab, flagNewTab, false, usageNewTab)
 	root.Flags().BoolVar(&f.newWindow, flagNewWindow, false, usageNewWindow)
+	root.Flags().BoolVar(&f.hold, flagHold, false, usageHold)
 	root.Flags().BoolVar(&f.listThemes, flagListThemes, false, usageListThemes)
 	_ = root.RegisterFlagCompletionFunc(flagWorkingDirectory, completeDirectories)
 	root.AddCommand(newCompletionCommand())

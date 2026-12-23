@@ -57,10 +57,12 @@ go run .                  # 从源码直接构建运行
 ## 命令行
 
 ```sh
-xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window] [--list-themes]
+xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window] [--hold] [-e COMMAND [ARG...] | -- COMMAND [ARG...]] [--list-themes]
 ```
 
 `--working-directory`（或 `-d`）在启动进程里校验并解析 `DIR`（相对路径和 `~/` 都在那里展开），让终端在该目录打开。已有实例在运行时，`--new-tab` 会在最后一个在用的窗口里加一个该目录的标签（若该窗口已关闭，则取最近活跃的存活窗口），`--new-window` 开一个新窗口，只给 `--working-directory` 则开一个新窗口；没有运行中的实例时，这些参数都会让主窗口直接在 `DIR` 打开。`--new-tab` 与 `--new-window` 互斥，参数或目录无效时窗口不会打开并直接报错退出。裸 `xtty` 保持原行为：第二次启动在主目录开新窗口。
+
+`-e COMMAND [ARG...]`（或 `-- COMMAND [ARG...]`）会在新终端里运行该程序而不是配置的 shell，命令参数原样传入。启动进程会把可执行文件解析为绝对路径（给了 `DIR` 时相对路径按 `DIR` 解析）并在那里校验，因此即使运行中的实例有不同 `PATH` 或工作目录，命令缺失时也不会打开窗口；`--hold` 会在程序退出后保留终端最后的画面。生成的桌面项会声明 `X-TerminalArgExec`、`X-TerminalArgDir` 与 `X-TerminalArgHold`，让 `xdg-terminal-exec` 能为 htop 这类 `Terminal=true` 应用选择 xTTY。
 
 `--list-themes` 会列出所有可用的主题名（内置主题、`$XDG_CONFIG_HOME/xtty/themes` 下的文件，以及 Ghostty 的用户主题），每行一个，然后退出，不打开窗口；不能和启动参数一起使用。
 

@@ -5,6 +5,10 @@ copyright: © 2026 everyx
 linux:
   summary: A terminal emulator for Linux, built with NSGo over Ghostty's terminal core
   categories: [System, TerminalEmulator]
+  desktop:
+    X-TerminalArgExec: "-e"
+    X-TerminalArgDir: "--working-directory="
+    X-TerminalArgHold: "--hold"
   license: GPL-3.0-only
   maintainer: "everyx <lunt.luo@gmail.com>"
   share: build/share
