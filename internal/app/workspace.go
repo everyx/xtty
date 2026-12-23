@@ -224,6 +224,13 @@ func (a *App) newWorkspace(cx *core.Scope, c config.Config, dir string) *Workspa
 }
 
 func (a *App) newWorkspaceWith(cx *core.Scope, c config.Config, opts xtterm.StartOptions) *Workspace {
+	return a.newWorkspaceWithTabs(cx, c, []xtterm.StartOptions{opts})
+}
+
+func (a *App) newWorkspaceWithTabs(cx *core.Scope, c config.Config, opts []xtterm.StartOptions) *Workspace {
+	if len(opts) == 0 {
+		opts = []xtterm.StartOptions{{}}
+	}
 	w := &Workspace{app: a, scope: cx,
 		tabs:              core.NewSignalFunc(cx, nil, sameTabs),
 		active:            core.NewSignal(cx, ""),
@@ -267,7 +274,14 @@ func (a *App) newWorkspaceWith(cx *core.Scope, c config.Config, opts xtterm.Star
 			}
 		}
 	})
-	w.newTabWith(c, opts)
+	var firstKey string
+	for _, opt := range opts {
+		t := w.newTabWith(c, opt)
+		if firstKey == "" {
+			firstKey = t.key
+		}
+	}
+	w.active.Set(firstKey)
 	// A window is the last-used one while it has focus; launches asking
 	// for a new tab target it.
 	cx.Effect(func() {

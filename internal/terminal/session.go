@@ -44,9 +44,11 @@ type Session struct {
 	// restart.
 	wantedDir string
 	// command is the explicit program and arguments from a launch request,
-	// or nil to use the configured shell; hold keeps the last screen after
-	// the program exits instead of following exit_action.
+	// or nil to use the configured shell; env holds KEY=value overrides and
+	// hold keeps the last screen after the program exits instead of
+	// following exit_action.
 	command []string
+	env     []string
 	hold    bool
 	// onExit hears the program's exit code, on the scope's goroutine.
 	onExit func(code int)
@@ -184,9 +186,10 @@ func (s *Session) releaseSlaveFor(gen uint64) {
 }
 
 // start runs the program, replacing one that ended.
-func (s *Session) start(cx *core.Scope, c config.Config, dir string, command []string, hold bool, onExit func(code int), onNotify func(title, body string)) error {
+func (s *Session) start(cx *core.Scope, c config.Config, dir string, command, env []string, hold bool, onExit func(code int), onNotify func(title, body string)) error {
 	s.wantedDir = dir
 	s.command = append([]string(nil), command...)
+	s.env = append([]string(nil), env...)
 	s.hold = hold
 	s.onExit = onExit
 	s.onNotify = onNotify
@@ -214,7 +217,7 @@ func (s *Session) start(cx *core.Scope, c config.Config, dir string, command []s
 		// known terminals — enable them here without per-app overrides.
 		// No TERM_PROGRAM_VERSION and no GHOSTTY_RESOURCES_DIR: we are not
 		// Ghostty's build, and its resource paths do not exist here.
-		Env:        []string{"TERM_PROGRAM=ghostty"},
+		Env:        append([]string{"TERM_PROGRAM=ghostty"}, s.env...),
 		Cursor:     CursorStyleOf(c.Terminal.CursorStyle),
 		Dir:        dir,
 		Scrollback: c.Terminal.Scrollback,
@@ -297,11 +300,12 @@ func (m *Manager) Get(key string) (*Session, bool) {
 
 // StartOptions say how a terminal starts: Dir is the working directory (the
 // home directory when empty), Command overrides the configured shell when
-// non-empty, and Hold keeps the last screen after the program exits instead
-// of applying exit_action.
+// non-empty, Env adds KEY=value overrides, and Hold keeps the last screen
+// after the program exits instead of applying exit_action.
 type StartOptions struct {
 	Dir     string
 	Command []string
+	Env     []string
 	Hold    bool
 }
 
@@ -314,7 +318,7 @@ func (m *Manager) Start(cx *core.Scope, key string, c config.Config, opts StartO
 	m.mu.Lock()
 	m.sessions[key] = s
 	m.mu.Unlock()
-	err := s.start(cx, c, opts.Dir, opts.Command, opts.Hold, onExit, onNotify)
+	err := s.start(cx, c, opts.Dir, opts.Command, opts.Env, opts.Hold, onExit, onNotify)
 	if err != nil {
 		s.err.Set(err.Error())
 	}
@@ -328,7 +332,7 @@ func (m *Manager) Restart(cx *core.Scope, key string, c config.Config) error {
 		return os.ErrNotExist
 	}
 	s.Close()
-	return s.start(cx, c, s.wantedDir, s.command, s.hold, s.onExit, s.onNotify)
+	return s.start(cx, c, s.wantedDir, s.command, s.env, s.hold, s.onExit, s.onNotify)
 }
 
 // Discard ends session key's program and forgets the session.

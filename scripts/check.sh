@@ -16,10 +16,17 @@ completion_paths=(
   "usr/share/zsh/site-functions/_xtty"
   "usr/share/fish/vendor_completions.d/xtty.fish"
 )
+package_paths=(
+  "${completion_paths[@]}"
+  "usr/share/dbus-1/services/io.github.everyx.xtty.service"
+)
 expected_tree=$(printf '%s\n' \
   bash-completion \
   bash-completion/completions \
   bash-completion/completions/xtty.bash \
+  dbus-1 \
+  dbus-1/services \
+  dbus-1/services/io.github.everyx.xtty.service \
   fish \
   fish/vendor_completions.d \
   fish/vendor_completions.d/xtty.fish \
@@ -60,8 +67,10 @@ assert_completions_tree() {
 }
 
 assert_members() {
-  local label=$1 members=$2 path
-  for path in "${completion_paths[@]}"; do
+  local label=$1 members=$2
+  shift 2
+  local path
+  for path in "$@"; do
     if ! grep -Fxq -- "$path" <<<"$members"; then
       echo "$label is missing $path" >&2
       exit 1
@@ -145,6 +154,28 @@ if [ -z "$built_bin" ] || [ ! -x "$built_bin" ]; then
   echo "built binary for linux_$built_arch not found under dist" >&2
   exit 1
 fi
+service_file="$repo_root/build/share/dbus-1/services/io.github.everyx.xtty.service"
+if ! grep -qx 'Name=io.github.everyx.xtty' "$service_file" ||
+   ! grep -qx 'Exec=/usr/bin/xtty --dbus-activated' "$service_file"; then
+  echo "D-Bus activation service file has unexpected contents: $service_file" >&2
+  exit 1
+fi
+built_desktop=$(ls dist/xtty-*-linux_"$built_arch"/io.github.everyx.xtty.desktop 2>/dev/null | head -n 1 || true)
+if [ -z "$built_desktop" ]; then
+  echo "built desktop entry not found under dist" >&2
+  exit 1
+fi
+for line in \
+  'DBusActivatable=true' \
+  'Implements=org.freedesktop.Terminal1' \
+  'X-TerminalArgExec=-e' \
+  'X-TerminalArgDir=--working-directory=' \
+  'X-TerminalArgHold=--hold'; do
+  if ! grep -qxF -- "$line" "$built_desktop"; then
+    echo "$built_desktop is missing $line" >&2
+    exit 1
+  fi
+done
 for shell in bash zsh fish; do
   env -u DISPLAY -u WAYLAND_DISPLAY "$built_bin" completion "$shell" > "$completion_tmp/built-$shell"
   if [ ! -s "$completion_tmp/built-$shell" ]; then
@@ -195,14 +226,48 @@ for target in ${targets//,/ }; do
 
   deb=$(ls dist/releases/*-"$arch".deb)
   deb_members=$(ar p "$deb" data.tar.gz | tar tzf - | sed 's#^\./##')
-  assert_members "$deb" "$deb_members"
+  assert_members "$deb" "$deb_members" "${package_paths[@]}"
 
   arch_pkg=$(ls dist/releases/*-"$arch".pkg.tar.gz)
   arch_members=$(tar tzf "$arch_pkg" | sed 's#^\./##')
-  assert_members "$arch_pkg" "$arch_members"
+  assert_members "$arch_pkg" "$arch_members" "${package_paths[@]}"
 
   appimage=$(ls dist/releases/*-"$arch".AppImage)
-  if command -v unsquashfs >/dev/null 2>&1; then
+  appimage_extract="$completion_tmp/appimage-${target}"
+  if [ "$arch" = "$built_arch" ]; then
+    mkdir -p "$appimage_extract"
+    (cd "$appimage_extract" && "$repo_root/$appimage" --appimage-extract >/dev/null)
+    appimage_root="$appimage_extract/squashfs-root"
+    appimage_members=$(cd "$appimage_root" && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
+    if [ -z "$appimage_members" ]; then
+      echo "$appimage: extraction returned no members" >&2
+      exit 1
+    fi
+    assert_members "$appimage" "$appimage_members" "${completion_paths[@]}"
+    if [ -e "$appimage_root/usr/share/dbus-1/services/io.github.everyx.xtty.service" ]; then
+      echo "$appimage: AppImage must not carry the host D-Bus activation service" >&2
+      exit 1
+    fi
+    appimage_desktop="$appimage_root/io.github.everyx.xtty.desktop"
+    if [ ! -f "$appimage_desktop" ]; then
+      echo "$appimage: missing desktop entry" >&2
+      exit 1
+    fi
+    if grep -qE '^(DBusActivatable|Implements)=' "$appimage_desktop"; then
+      echo "$appimage: AppImage desktop entry must not advertise D-Bus activation/Terminal Intent" >&2
+      exit 1
+    fi
+    for line in \
+      'X-TerminalArgExec=-e' \
+      'X-TerminalArgDir=--working-directory=' \
+      'X-TerminalArgHold=--hold'; do
+      if ! grep -qxF -- "$line" "$appimage_desktop"; then
+        echo "$appimage: desktop entry is missing $line" >&2
+        exit 1
+      fi
+    done
+  elif command -v unsquashfs >/dev/null 2>&1; then
+    # A foreign architecture's AppImage runtime cannot execute on this host.
     offset=""
     while IFS= read -r off; do
       [ -n "$off" ] || continue
@@ -228,9 +293,13 @@ for target in ${targets//,/ }; do
       echo "$appimage: unsquashfs returned no members" >&2
       exit 1
     fi
-    assert_members "$appimage" "$appimage_members"
+    assert_members "$appimage" "$appimage_members" "${completion_paths[@]}"
+    if printf '%s\n' "$appimage_members" | grep -qx 'usr/share/dbus-1/services/io.github.everyx.xtty.service'; then
+      echo "$appimage: AppImage must not carry the host D-Bus activation service" >&2
+      exit 1
+    fi
   else
-    echo "warning: unsquashfs missing; skipping AppImage completion check" >&2
+    echo "warning: unsquashfs missing; skipping non-native AppImage check" >&2
   fi
 done
 
@@ -254,15 +323,15 @@ if command -v makepkg >/dev/null 2>&1; then
   fi
   pkg_listing=$(bsdtar -tvf "$pkg_archive" 2>/dev/null || tar -tvf "$pkg_archive")
   pkg_members=$(printf '%s\n' "$pkg_listing" | awk '{print $NF}' | sed -e 's#^\./##' -e 's#/$##')
-  assert_members "$pkg_archive" "$pkg_members"
+  assert_members "$pkg_archive" "$pkg_members" "${package_paths[@]}"
   expected_pkg_tree=$(printf '%s\n' "$expected_tree" | sed 's#^#usr/share/#' | LC_ALL=C sort)
-  actual_pkg_tree=$(printf '%s\n' "$pkg_members" | grep -E '^usr/share/(bash-completion|zsh|fish)(/|$)' | LC_ALL=C sort || true)
+  actual_pkg_tree=$(printf '%s\n' "$pkg_members" | grep -E '^usr/share/(bash-completion|zsh|fish|dbus-1)(/|$)' | LC_ALL=C sort || true)
   if [ "$actual_pkg_tree" != "$expected_pkg_tree" ]; then
     echo "$pkg_archive: unexpected completion tree under usr/share:" >&2
     echo "$actual_pkg_tree" >&2
     exit 1
   fi
-  for path in "${completion_paths[@]}"; do
+  for path in "${package_paths[@]}"; do
     mode=$(printf '%s\n' "$pkg_listing" | awk -v p="$path" '$NF==p || $NF=="./"p {print $1}')
     if [[ "$mode" != -rw-r--r--* ]]; then
       echo "$pkg_archive: $path mode $mode, want 644" >&2
@@ -271,7 +340,8 @@ if command -v makepkg >/dev/null 2>&1; then
   done
   for path in usr/share usr/share/bash-completion usr/share/bash-completion/completions \
     usr/share/zsh usr/share/zsh/site-functions \
-    usr/share/fish usr/share/fish/vendor_completions.d; do
+    usr/share/fish usr/share/fish/vendor_completions.d \
+    usr/share/dbus-1 usr/share/dbus-1/services; do
     mode=$(printf '%s\n' "$pkg_listing" | awk -v p="$path" '$NF==p || $NF=="./"p || $NF==p"/" || $NF=="./"p"/" {print $1}')
     if [[ "$mode" != drwxr-xr-x* ]]; then
       echo "$pkg_archive: $path mode $mode, want 755 directory" >&2

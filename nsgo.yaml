@@ -3,9 +3,12 @@ id: io.github.everyx.xtty
 version: 0.3.0 # x-release-please-version
 copyright: © 2026 everyx
 linux:
+  packages: [deb, arch]
   summary: A terminal emulator for Linux, built with NSGo over Ghostty's terminal core
   categories: [System, TerminalEmulator]
   desktop:
+    DBusActivatable: "true"
+    Implements: org.freedesktop.Terminal1
     X-TerminalArgExec: "-e"
     X-TerminalArgDir: "--working-directory="
     X-TerminalArgHold: "--hold"

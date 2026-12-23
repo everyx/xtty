@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Generate xTTY's shell completion files into OUTPUT_DIR (default build/share),
-# using an existing binary through XTTY_BIN or `CGO_ENABLED=0 go run .`.
+# Generate xTTY's Linux share files into OUTPUT_DIR (default build/share):
+# shell completions and the D-Bus activation service. Completions use an
+# existing binary through XTTY_BIN or `CGO_ENABLED=0 go run .`.
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -43,6 +44,22 @@ expected=$(printf '%s\n' \
   bash-completion \
   bash-completion/completions \
   bash-completion/completions/xtty.bash \
+  dbus-1 \
+  dbus-1/services \
+  dbus-1/services/io.github.everyx.xtty.service \
+  fish \
+  fish/vendor_completions.d \
+  fish/vendor_completions.d/xtty.fish \
+  zsh \
+  zsh/site-functions \
+  zsh/site-functions/_xtty | LC_ALL=C sort)
+
+# Older build trees held only the completions; allow replacing that exact
+# layout when the share tree gains the D-Bus service.
+legacy=$(printf '%s\n' \
+  bash-completion \
+  bash-completion/completions \
+  bash-completion/completions/xtty.bash \
   fish \
   fish/vendor_completions.d \
   fish/vendor_completions.d/xtty.fish \
@@ -56,7 +73,7 @@ if [ -e "$out" ]; then
     exit 1
   fi
   actual=$(cd -- "$out" && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
-  if [ -n "$actual" ] && [ "$actual" != "$expected" ]; then
+  if [ -n "$actual" ] && [ "$actual" != "$expected" ] && [ "$actual" != "$legacy" ]; then
     echo "completions: refusing to replace unexpected contents in $out" >&2
     exit 1
   fi
@@ -83,16 +100,20 @@ trap cleanup EXIT
 chmod 755 "$tmp"
 install -d -m 755 -- "$tmp/bash-completion" "$tmp/bash-completion/completions" \
   "$tmp/zsh" "$tmp/zsh/site-functions" \
-  "$tmp/fish" "$tmp/fish/vendor_completions.d"
+  "$tmp/fish" "$tmp/fish/vendor_completions.d" \
+  "$tmp/dbus-1" "$tmp/dbus-1/services"
 
 cd -- "$repo_root"
 "${run[@]}" completion bash > "$tmp/bash-completion/completions/xtty.bash"
 "${run[@]}" completion zsh > "$tmp/zsh/site-functions/_xtty"
 "${run[@]}" completion fish > "$tmp/fish/vendor_completions.d/xtty.fish"
+install -m 644 -- "$repo_root/packaging/share/dbus-1/services/io.github.everyx.xtty.service" \
+  "$tmp/dbus-1/services/io.github.everyx.xtty.service"
 for f in \
   "$tmp/bash-completion/completions/xtty.bash" \
   "$tmp/zsh/site-functions/_xtty" \
-  "$tmp/fish/vendor_completions.d/xtty.fish"; do
+  "$tmp/fish/vendor_completions.d/xtty.fish" \
+  "$tmp/dbus-1/services/io.github.everyx.xtty.service"; do
   if [ ! -s "$f" ]; then
     echo "completions: generated empty file: $f" >&2
     exit 1

@@ -31,6 +31,7 @@ What works today:
 - **Configuration file**: hand-edit `~/.config/xtty/config.toml` — it is written with comments on first run and hot-reloads as you save. There is no settings UI yet; the config surface is still moving.
 - **Multiple windows**, each with its own tabs and splits. `F11` toggles native fullscreen for the focused window; the sidebar hides in fullscreen and returns to its previous expanded or collapsed state when leaving it.
 - **Notifications**: programs can raise desktop notifications with OSC 9 and OSC 777.
+- **Desktop launch integration**: the `.deb` and Arch packages advertise `X-TerminalArgExec`, `X-TerminalArgDir` and `X-TerminalArgHold` for `xdg-terminal-exec`, and `Implements=org.freedesktop.Terminal1` with `DBusActivatable=true` plus the D-Bus activation service for Terminal Intent (`org.freedesktop.Terminal1.LaunchCommand`). The AppImage keeps its Exec desktop launch and the `X-TerminalArg*` keys, since an AppImage cannot install a host D-Bus activation service.
 - **Window material**: Mica behind the terminal, sidebar and title bar on composited Linux, with an opaque fallback where the compositor cannot blur. It is always on; there is no setting.
 - **Clipboard**: programs may write the clipboard (OSC 52); reading it is off until `clipboard_read = true`, so a program cannot copy out what you had copied elsewhere without a prompt.
 - **Cursor shape**: `cursor_style` picks the default cursor — `block`, `bar` (the text caret) or `underline` — and hot-switches live terminals without restarting them. Programs can still request their own shape at runtime.
@@ -42,7 +43,7 @@ What works today:
 - Go 1.27.5 or newer
 - GTK 4.14+, Pango and Cairo (the NSGo Linux backend)
 
-The `.deb`, Arch package and `.AppImage` from `go tool nsgo build` carry `libghostty-vt` and need no Go toolchain on the target.
+The `.deb`, Arch package and `.AppImage` from `./scripts/build.sh` carry `libghostty-vt` and need no Go toolchain on the target.
 
 ## Build and run
 

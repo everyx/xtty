@@ -60,6 +60,9 @@ type App struct {
 	// and its matching LaunchData payload is consumed rather than handled
 	// again.
 	initial *xtlaunch.Request
+	// initialStarts are the main window's tabs for a D-Bus-activated cold
+	// Terminal Intent launch, before the first root build.
+	initialStarts []xtterm.StartOptions
 	// maximizedOnStart restores a maximized main window once it exists.
 	maximizedOnStart bool
 }

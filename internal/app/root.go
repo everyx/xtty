@@ -63,11 +63,13 @@ func (a *App) init(cx *core.Scope) {
 	// every secondary window with it).
 	a.appScope.SetShutdownMode(core.ShutdownOnLastWindowClose)
 	cx.Effect(func() { a.applyPresentation(cx) })
-	var start xtterm.StartOptions
-	if a.initial != nil {
-		start = xtterm.StartOptions{Dir: a.initial.Dir, Command: a.initial.Command, Hold: a.initial.Hold}
+	var starts []xtterm.StartOptions
+	if len(a.initialStarts) > 0 {
+		starts = a.initialStarts
+	} else if a.initial != nil {
+		starts = []xtterm.StartOptions{{Dir: a.initial.Dir, Command: a.initial.Command, Hold: a.initial.Hold}}
 	}
-	a.ws = a.newWorkspaceWith(cx, a.cfg.Get(), start)
+	a.ws = a.newWorkspaceWithTabs(cx, a.cfg.Get(), starts)
 }
 
 // windowView is one window: its workspace and the shortcuts of its chrome.
@@ -244,10 +246,15 @@ func (a *App) newWindow() { a.newWindowWith(xtterm.StartOptions{}) }
 
 // newWindowWith opens another window whose first terminal starts with opts.
 func (a *App) newWindowWith(opts xtterm.StartOptions) {
+	a.newWindowWithTabs([]xtterm.StartOptions{opts})
+}
+
+// newWindowWithTabs opens another window with one tab per options entry.
+func (a *App) newWindowWithTabs(opts []xtterm.StartOptions) {
 	cfg := a.cfg.Get()
 	source := a.lastUsedWorkspace()
 	a.openWindow(source, func(wx *core.Scope) core.Node {
-		ws := a.newWorkspaceWith(wx, cfg, opts)
+		ws := a.newWorkspaceWithTabs(wx, cfg, opts)
 		return a.windowView(wx, ws)
 	})
 }
