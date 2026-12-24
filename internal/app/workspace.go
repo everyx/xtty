@@ -50,6 +50,14 @@ type Workspace struct {
 	// tabs is the tab list in order; active names the tab shown.
 	tabs   *core.Signal[[]*Tab]
 	active *core.Signal[string]
+	// tabMRU is the tab keys most recently active first, the active tab
+	// at the front while one is set, so closing or moving out the active
+	// tab can return to the previous one rather than its neighbour.
+	// Graph-goroutine confined like the rest of the workspace state; it
+	// is only read synchronously at removal time, so it needs no signal.
+	// Startup seeds enter it only through firstKey's activation, so a
+	// seed that was never shown never poses as a previous active tab.
+	tabMRU []string
 	// collapsed hides the tab bar down to a rail holding its toggle.
 	collapsed *core.Signal[bool]
 	// reveal is how much of the bar shows while it animates: 1 shown, 0 hidden.
@@ -274,14 +282,16 @@ func (a *App) newWorkspaceWithTabs(cx *core.Scope, c config.Config, opts []xtter
 			}
 		}
 	})
+	// Seeds are inserted without activation: only the first tab is ever
+	// shown, so only it may enter the MRU history (see tabMRU).
 	var firstKey string
 	for _, opt := range opts {
-		t := w.newTabWith(c, opt)
+		t := w.insertNewTab(c, opt, "")
 		if firstKey == "" {
 			firstKey = t.key
 		}
 	}
-	w.active.Set(firstKey)
+	w.activateTab(firstKey)
 	// A window is the last-used one while it has focus; launches asking
 	// for a new tab target it.
 	cx.Effect(func() {
@@ -626,6 +636,69 @@ func (w *Workspace) tab(key string) *Tab {
 // activeTab returns the tab shown, or nil.
 func (w *Workspace) activeTab() *Tab { return w.tab(w.active.Get()) }
 
+// activateTab makes key active and records it as most recently used.
+// An empty key clears the active tab and the MRU history (the workspace
+// has no tabs). Every production active-tab change goes through here so
+// the history always names the tab the user was on before the current one.
+func (w *Workspace) activateTab(key string) {
+	if key == "" {
+		w.active.Set("")
+		w.tabMRU = nil
+		return
+	}
+	w.forgetTabMRU(key)
+	w.tabMRU = append([]string{key}, w.tabMRU...)
+	w.active.Set(key)
+}
+
+// forgetTabMRU drops key from the MRU history, when a tab leaves this
+// workspace by closing or moving out.
+func (w *Workspace) forgetTabMRU(key string) {
+	kept := w.tabMRU[:0]
+	for _, k := range w.tabMRU {
+		if k != key {
+			kept = append(kept, k)
+		}
+	}
+	// Clear the tail so a dropped key does not linger in the backing array.
+	for i := len(kept); i < len(w.tabMRU); i++ {
+		w.tabMRU[i] = ""
+	}
+	w.tabMRU = kept
+}
+
+// nextMRUTab returns the most recently active key still in remaining,
+// or "" when no history entry survives.
+func (w *Workspace) nextMRUTab(remaining []*Tab) string {
+	for _, k := range w.tabMRU {
+		for _, t := range remaining {
+			if t.key == k {
+				return k
+			}
+		}
+	}
+	return ""
+}
+
+// tabAfterRemove picks the tab to show once the active tab leaves: the most
+// recently active survivor, else the tab now at the removed index (clamped to
+// the last).
+func (w *Workspace) tabAfterRemove(remaining []*Tab, idx int) string {
+	if len(remaining) == 0 {
+		return ""
+	}
+	if k := w.nextMRUTab(remaining); k != "" {
+		return k
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(remaining) {
+		idx = len(remaining) - 1
+	}
+	return remaining[idx].key
+}
+
 // tabOfPanel returns the tab holding panel key, or nil.
 func (w *Workspace) tabOfPanel(key string) *Tab {
 	for _, t := range w.tabs.Get() {
@@ -646,17 +719,24 @@ func (w *Workspace) newTab(c config.Config, dir string) *Tab {
 // newTabWith appends a tab holding one terminal started with opts and shows
 // it.
 func (w *Workspace) newTabWith(c config.Config, opts xtterm.StartOptions) *Tab {
-	return w.insertNewTab(c, opts, "")
+	t := w.insertNewTab(c, opts, "")
+	w.activateTab(t.key)
+	return t
 }
 
 // newTabAfterActive inserts a tab immediately after the active tab, or
 // appends when there is no active tab, and shows it.
 func (w *Workspace) newTabAfterActive(c config.Config, dir string) *Tab {
-	return w.insertNewTab(c, xtterm.StartOptions{Dir: dir}, w.active.Get())
+	afterKey := w.active.Get()
+	t := w.insertNewTab(c, xtterm.StartOptions{Dir: dir}, afterKey)
+	w.activateTab(t.key)
+	return t
 }
 
-// insertNewTab builds and shows a tab, inserting it after the tab named by
-// afterKey; an empty or unknown afterKey appends at the end.
+// insertNewTab builds a tab and inserts it after the tab named by
+// afterKey; an empty or unknown afterKey appends at the end. It does not
+// activate the tab: callers that show it activate it themselves, so a
+// startup seed can stay out of the MRU history entirely.
 func (w *Workspace) insertNewTab(c config.Config, opts xtterm.StartOptions, afterKey string) *Tab {
 	key := w.app.sessions.NewKey()
 	t := &Tab{key: key, area: &dock.AreaRef{}, panels: map[string]dock.PanelOptions{},
@@ -690,7 +770,6 @@ func (w *Workspace) insertNewTab(c config.Config, opts xtterm.StartOptions, afte
 		copy(out, ts)
 		return append(out, t)
 	})
-	w.active.Set(key)
 	return t
 }
 
@@ -2741,7 +2820,7 @@ func (w *Workspace) closeSearch() {
 // selectTab shows tab t, moving the keyboard to its focused terminal.
 func (w *Workspace) selectTab(t *Tab) {
 	w.lastQuery = ""
-	w.active.Set(t.key)
+	w.activateTab(t.key)
 	w.focusPanel(t, t.activePanel.Get())
 }
 

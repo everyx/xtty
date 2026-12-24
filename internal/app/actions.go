@@ -158,7 +158,11 @@ func (a *App) requestCloseTab(cx *core.Scope, w *Workspace, t *Tab) {
 }
 
 // closeTabNow removes t and closes its terminals; the window goes with its
-// last tab, as terminals do on Linux.
+// last tab, as terminals do on Linux. Closing the active tab shows the most
+// recently active survivor (see tabAfterRemove), falling back to the tab at
+// its old index when no previous active tab survives; closing an inactive
+// tab leaves the active one alone and only prunes the closed key from the
+// history, so it cannot be picked later.
 func (w *Workspace) closeTabNow(t *Tab) {
 	// A tab closed mid-drag (Ctrl+Shift+W) must not leave its drag
 	// session running or stale sibling geometry in the slot math.
@@ -176,6 +180,8 @@ func (w *Workspace) closeTabNow(t *Tab) {
 	}
 	next := append([]*Tab(nil), tabs[:idx]...)
 	next = append(next, tabs[idx+1:]...)
+	wasActive := w.active.Get() == t.key
+	w.forgetTabMRU(t.key)
 	w.animateTabList()
 	w.tabs.Set(next)
 	for key := range t.panels {
@@ -184,6 +190,7 @@ func (w *Workspace) closeTabNow(t *Tab) {
 	t.panels = map[string]dock.PanelOptions{}
 	t.count.Set(0)
 	if len(next) == 0 {
+		w.activateTab("")
 		// Close THIS workspace's window, whoever asked: CloseWindow
 		// acts on the caller's tree, so an anchor-scoped caller (the
 		// terminal-exit path) would otherwise close the main window
@@ -191,11 +198,8 @@ func (w *Workspace) closeTabNow(t *Tab) {
 		w.scope.CloseWindow()
 		return
 	}
-	if w.active.Get() == t.key {
-		if idx >= len(next) {
-			idx = len(next) - 1
-		}
-		w.active.Set(next[idx].key)
+	if wasActive {
+		w.activateTab(w.tabAfterRemove(next, idx))
 	}
 }
 
