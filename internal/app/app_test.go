@@ -19,6 +19,7 @@ import (
 
 	"xtty/internal/config"
 	xtlaunch "xtty/internal/launch"
+	xtterm "xtty/internal/terminal"
 )
 
 // TestMain hands the main thread to the platform under nsgo test.
@@ -1037,6 +1038,506 @@ func TestLaunchNewTabStillAppends(t *testing.T) {
 	}
 	if got := a.ws.active.Get(); got != "term-4" {
 		t.Fatalf("active after --new-tab = %q, want term-4", got)
+	}
+}
+
+// assertTabMRU checks w's activation history against want, most recent first.
+func assertTabMRU(t *testing.T, w *Workspace, want []string) {
+	t.Helper()
+	if !equalStrings(w.tabMRU, want) {
+		t.Fatalf("tabMRU = %v, want %v", w.tabMRU, want)
+	}
+}
+
+// markAtPrompt reports a prompt for key's terminal, so its close asks nothing.
+func markAtPrompt(t *testing.T, a *App, key string) {
+	t.Helper()
+	if ts, ok := a.Terminal(key); ok {
+		ts.SetAtPrompt(true)
+	} else {
+		t.Fatalf("no terminal %s", key)
+	}
+}
+
+// closeTabByButton closes key through its tab-bar close button.
+func closeTabByButton(t *testing.T, app *nsgotest.App, a *App, key string) {
+	t.Helper()
+	markAtPrompt(t, a, key)
+	app.Press("id:tab-close-" + key)
+	app.Settle()
+}
+
+// TestClosingNewTabReturnsToPreviousActive checks the reported bug: a tab
+// created after term-1 sits between term-1 and term-2, but closing it
+// returns to term-1, the tab active before it, not the one after it.
+func TestClosingNewTabReturnsToPreviousActive(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:tab-term-1")
+	app.Settle()
+	app.Press("id:new-tab")
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-4", "term-2", "term-3"}) {
+		t.Fatalf("order after + = %v, want term-1,term-4,term-2,term-3", got)
+	}
+	if got := a.ws.active.Get(); got != "term-4" {
+		t.Fatalf("active after + = %q, want term-4", got)
+	}
+	closeTabByButton(t, app, a, "term-4")
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active after closing term-4 = %q, want term-1", got)
+	}
+	if !app.Find("role:tab term-1").Props.Selected {
+		t.Fatal("term-1 is not selected after term-4 closes")
+	}
+	assertTabMRU(t, a.ws, []string{"term-1", "term-3", "term-2"})
+}
+
+// TestLaunchNewTabCloseReturnsToPreviousActive checks the appended CLI
+// tab closes back to the tab active before it, not its neighbour.
+func TestLaunchNewTabCloseReturnsToPreviousActive(t *testing.T) {
+	app, a := startWithWindows(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:tab-term-1")
+	app.Settle()
+	app.Launch(nsgotest.Launch{Data: mustLaunchPayload(t, "--new-tab")})
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-1", "term-2", "term-3", "term-4"}) {
+		t.Fatalf("order after --new-tab = %v, want appended term-4", got)
+	}
+	if got := a.ws.active.Get(); got != "term-4" {
+		t.Fatalf("active after --new-tab = %q, want term-4", got)
+	}
+	closeTabByButton(t, app, a, "term-4")
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active after closing term-4 = %q, want term-1, not its positional neighbour", got)
+	}
+}
+
+// TestCloseNewTabAfterSwitchAwayAndBackReturnsToLastActive switches away
+// from a new tab and back before closing it: the tab active just before
+// the close is the tab shown next.
+func TestCloseNewTabAfterSwitchAwayAndBackReturnsToLastActive(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:tab-term-1")
+	app.Settle()
+	app.Press("id:new-tab")
+	app.Settle()
+	app.Press("id:tab-term-2")
+	app.Settle()
+	app.Press("id:tab-term-4")
+	app.Settle()
+	closeTabByButton(t, app, a, "term-4")
+	if got := a.ws.active.Get(); got != "term-2" {
+		t.Fatalf("active after closing term-4 = %q, want term-2, the last active before it", got)
+	}
+	if len(a.ws.tabMRU) == 0 || a.ws.tabMRU[0] != "term-2" {
+		t.Fatalf("tabMRU after close = %v, want term-2 first", a.ws.tabMRU)
+	}
+}
+
+// TestClosingChainedNewTabsReturnsInTurn closes two tabs created in a
+// chain: each close returns to the tab whose creation activated it.
+func TestClosingChainedNewTabsReturnsInTurn(t *testing.T) {
+	app, a := start(t, config.Default())
+	app.Press("id:new-tab")
+	app.Settle()
+	app.Press("id:new-tab")
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-3" {
+		t.Fatalf("active after two + presses = %q, want term-3", got)
+	}
+	closeTabByButton(t, app, a, "term-3")
+	if got := a.ws.active.Get(); got != "term-2" {
+		t.Fatalf("active after closing term-3 = %q, want term-2", got)
+	}
+	closeTabByButton(t, app, a, "term-2")
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active after closing term-2 = %q, want term-1", got)
+	}
+}
+
+// TestClosingActiveTabUsesMRUForExistingTabs checks a plain tab that was
+// visited earlier wins over the positional neighbour at the end of the bar.
+func TestClosingActiveTabUsesMRUForExistingTabs(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:tab-term-1")
+	app.Settle()
+	app.Press("id:tab-term-3")
+	app.Settle()
+	assertTabMRU(t, a.ws, []string{"term-3", "term-1", "term-2"})
+	closeTabByButton(t, app, a, "term-3")
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active after closing term-3 = %q, want term-1 (positional would pick term-2)", got)
+	}
+}
+
+// TestRepeatedClosesWalkMRUHistory checks the history shrinks as tabs
+// close, so backtracking keeps going through earlier tabs.
+func TestRepeatedClosesWalkMRUHistory(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:new-tab")
+	app.Settle()
+	for _, key := range []string{"term-1", "term-3", "term-2", "term-4"} {
+		app.Press("id:tab-" + key)
+		app.Settle()
+	}
+	assertTabMRU(t, a.ws, []string{"term-4", "term-2", "term-3", "term-1"})
+	closeTabByButton(t, app, a, "term-4")
+	if got := a.ws.active.Get(); got != "term-2" {
+		t.Fatalf("active after closing term-4 = %q, want term-2", got)
+	}
+	assertTabMRU(t, a.ws, []string{"term-2", "term-3", "term-1"})
+	closeTabByButton(t, app, a, "term-2")
+	if got := a.ws.active.Get(); got != "term-3" {
+		t.Fatalf("active after closing term-2 = %q, want term-3", got)
+	}
+	assertTabMRU(t, a.ws, []string{"term-3", "term-1"})
+}
+
+// TestClosingInactiveTabPrunesMRU checks closing a background tab leaves
+// the active tab alone and drops the closed key, so a later active close
+// picks the next surviving tab in history.
+func TestClosingInactiveTabPrunesMRU(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:new-tab")
+	app.Settle()
+	for _, key := range []string{"term-1", "term-4", "term-2"} {
+		app.Press("id:tab-" + key)
+		app.Settle()
+	}
+	assertTabMRU(t, a.ws, []string{"term-2", "term-4", "term-1", "term-3"})
+	a.ws.scope.Post(func() { a.ws.closeTabNow(a.ws.tab("term-1")) })
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-2" {
+		t.Fatalf("active after closing inactive term-1 = %q, want term-2 unchanged", got)
+	}
+	assertTabMRU(t, a.ws, []string{"term-2", "term-4", "term-3"})
+	closeTabByButton(t, app, a, "term-2")
+	if got := a.ws.active.Get(); got != "term-4" {
+		t.Fatalf("active after closing term-2 = %q, want term-4 from history (positional would pick term-3)", got)
+	}
+}
+
+// TestStartupTabsSeedOnlyFirstTabInMRU checks a fresh multi-tab workspace:
+// only the first tab was ever shown, so only it is in the history, and
+// closing it falls back to the tab at its index.
+func TestStartupTabsSeedOnlyFirstTabInMRU(t *testing.T) {
+	t.Run("no prior active falls back positionally", func(t *testing.T) {
+		app, a := start(t, config.Default())
+		_ = app
+		ws := a.newWorkspaceWithTabs(a.ws.scope, config.Default(), []xtterm.StartOptions{{}, {}, {}})
+		tabs := ws.tabs.Get()
+		if len(tabs) != 3 {
+			t.Fatalf("seed tabs = %d, want 3", len(tabs))
+		}
+		assertTabMRU(t, ws, []string{tabs[0].key})
+		first := tabs[0]
+		a.ws.scope.Post(func() { ws.closeTabNow(first) })
+		app.Settle()
+		if got, want := ws.active.Get(), tabs[1].key; got != want {
+			t.Fatalf("active after closing first seed = %q, want positional %q", got, want)
+		}
+		assertTabMRU(t, ws, []string{tabs[1].key})
+	})
+	t.Run("selecting second then closing it returns to first", func(t *testing.T) {
+		app, a := start(t, config.Default())
+		_ = app
+		ws := a.newWorkspaceWithTabs(a.ws.scope, config.Default(), []xtterm.StartOptions{{}, {}, {}})
+		tabs := ws.tabs.Get()
+		if len(tabs) != 3 {
+			t.Fatalf("seed tabs = %d, want 3", len(tabs))
+		}
+		second := tabs[1]
+		a.ws.scope.Post(func() { ws.selectTab(second) })
+		app.Settle()
+		assertTabMRU(t, ws, []string{tabs[1].key, tabs[0].key})
+		a.ws.scope.Post(func() { ws.closeTabNow(second) })
+		app.Settle()
+		if got, want := ws.active.Get(), tabs[0].key; got != want {
+			t.Fatalf("active after closing second seed = %q, want history %q, not positional %q", got, want, tabs[2].key)
+		}
+		assertTabMRU(t, ws, []string{tabs[0].key})
+	})
+}
+
+// TestConfirmCloseCancelAndConfirmFollowMRU checks the confirm dialog:
+// cancelling changes neither the active tab nor the history, confirming
+// uses the tab active at confirmation time.
+func TestConfirmCloseCancelAndConfirmFollowMRU(t *testing.T) {
+	t.Run("cancel keeps tab and history, confirm returns to previous", func(t *testing.T) {
+		app, a := start(t, config.Default(), nsgotest.PendingAlerts())
+		app.Press("id:new-tab")
+		app.Settle()
+		if ts, ok := a.Terminal("term-2"); ok {
+			ts.SetAtPrompt(false)
+		}
+		before := append([]string(nil), a.ws.tabMRU...)
+		app.Press("id:tab-close-term-2")
+		app.Settle()
+		if len(app.Alerts()) != 1 {
+			t.Fatalf("alerts = %d, want 1 pending confirm", len(app.Alerts()))
+		}
+		app.Answer(0)
+		if got := a.ws.active.Get(); got != "term-2" {
+			t.Fatalf("active after cancel = %q, want term-2", got)
+		}
+		assertTabMRU(t, a.ws, before)
+		app.Press("id:tab-close-term-2")
+		app.Settle()
+		if len(app.Alerts()) != 1 {
+			t.Fatalf("alerts = %d, want 1 pending confirm on retry", len(app.Alerts()))
+		}
+		app.Answer(1)
+		if app.Exists("id:tab-term-2") {
+			t.Fatal("term-2 survived a confirmed close")
+		}
+		if got := a.ws.active.Get(); got != "term-1" {
+			t.Fatalf("active after confirmed close = %q, want term-1", got)
+		}
+	})
+	t.Run("switching away while pending makes the close inactive", func(t *testing.T) {
+		app, a := start(t, config.Default(), nsgotest.PendingAlerts())
+		app.Press("id:new-tab")
+		app.Settle()
+		if ts, ok := a.Terminal("term-2"); ok {
+			ts.SetAtPrompt(false)
+		}
+		app.Press("id:tab-close-term-2")
+		app.Settle()
+		if len(app.Alerts()) != 1 {
+			t.Fatalf("alerts = %d, want 1 pending confirm", len(app.Alerts()))
+		}
+		// A pending alert may block row input; switch through the helper
+		// the row would call, so the confirmation-time state is what is
+		// asserted either way.
+		a.ws.scope.Post(func() { a.ws.selectTab(a.ws.tab("term-1")) })
+		app.Settle()
+		if got := a.ws.active.Get(); got != "term-1" {
+			t.Fatalf("active before answering = %q, want term-1", got)
+		}
+		app.Answer(1)
+		if app.Exists("id:tab-term-2") {
+			t.Fatal("term-2 survived a confirmed close")
+		}
+		if got := a.ws.active.Get(); got != "term-1" {
+			t.Fatalf("active after confirmed inactive close = %q, want term-1 unchanged", got)
+		}
+	})
+}
+
+// TestShellExitOfNewTabReturnsToPreviousActive checks a shell exit that
+// closes the active new tab through closePanelNow.
+func TestShellExitOfNewTabReturnsToPreviousActive(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:tab-term-1")
+	app.Settle()
+	app.Press("id:new-tab")
+	app.Settle()
+	a.ws.scope.Post(func() { a.exited("term-4", 0) })
+	app.Settle()
+	if app.Exists("id:tab-term-4") {
+		t.Fatal("term-4 stayed after its shell exited")
+	}
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active after term-4 shell exit = %q, want term-1", got)
+	}
+}
+
+// TestPanelGoneLastPanelReturnsToPreviousActive checks the dock-dropped
+// last panel path reaching the same close rule.
+func TestPanelGoneLastPanelReturnsToPreviousActive(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:tab-term-1")
+	app.Settle()
+	app.Press("id:new-tab")
+	app.Settle()
+	a.ws.scope.Post(func() { a.ws.panelGone(a.ws.tab("term-4"), "term-4") })
+	app.Settle()
+	if app.Exists("id:tab-term-4") {
+		t.Fatal("term-4 stayed after its last panel went")
+	}
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active after term-4 panel gone = %q, want term-1", got)
+	}
+}
+
+// TestClosingOnlyTabClearsActiveAndMRU checks closing a workspace's sole
+// tab clears the active tab and the whole history.
+func TestClosingOnlyTabClearsActiveAndMRU(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.ws.scope.Post(func() { a.ws.closeTabNow(a.ws.activeTab()) })
+	app.Settle()
+	if got := a.ws.active.Get(); got != "" {
+		t.Fatalf("active after closing the only tab = %q, want empty", got)
+	}
+	if a.ws.tabMRU != nil {
+		t.Fatalf("tabMRU after closing the only tab = %v, want nil", a.ws.tabMRU)
+	}
+}
+
+// TestMoveActiveTabUsesMRUInSourceAndDestination checks moving the active
+// tab out: the source returns to its most recent survivor, the moved tab
+// leads the destination history, and closing it there returns to the
+// destination tab active before the move.
+func TestMoveActiveTabUsesMRUInSourceAndDestination(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
+	app.Settle()
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	a.ws.scope.Post(func() { a.addTab(ws2, "") })
+	app.Settle()
+	a.ws.scope.Post(func() { a.addTab(ws2, "") })
+	app.Settle()
+	destFirst := ws2.tabs.Get()[0]
+	ws2.selectTab(destFirst)
+	app.Settle()
+	for _, key := range []string{"term-2", "term-4", "term-2"} {
+		app.Press("id:tab-" + key)
+		app.Settle()
+	}
+	moved := a.ws.tab("term-2")
+	if !a.moveTabTo(moved, a.ws, ws2, 1) {
+		t.Fatal("moveTabTo refused moving the active tab")
+	}
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-4" {
+		t.Fatalf("source active after move = %q, want term-4 from history (positional would pick term-3)", got)
+	}
+	assertTabMRU(t, a.ws, []string{"term-4", "term-3", "term-1"})
+	if got := ws2.active.Get(); got != "term-2" {
+		t.Fatalf("destination active after move = %q, want term-2", got)
+	}
+	if len(ws2.tabMRU) == 0 || ws2.tabMRU[0] != "term-2" || ws2.tabMRU[1] != destFirst.key {
+		t.Fatalf("destination tabMRU = %v, want moved term-2 ahead of %s", ws2.tabMRU, destFirst.key)
+	}
+	ws2.scope.Post(func() { ws2.closeTabNow(moved) })
+	app.Settle()
+	if got, want := ws2.active.Get(), destFirst.key; got != want {
+		t.Fatalf("destination active after closing moved tab = %q, want %q from history", got, want)
+	}
+}
+
+// TestMoveInactiveTabKeepsSourceActiveAndPrunesMRU checks moving a
+// background tab out leaves the source active tab alone.
+func TestMoveInactiveTabKeepsSourceActiveAndPrunesMRU(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:new-tab")
+	app.Settle()
+	app.Press("id:tab-term-2")
+	app.Settle()
+	app.Press("id:tab-term-4")
+	app.Settle()
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	destFirst := ws2.tabs.Get()[0]
+	moved := a.ws.tab("term-2")
+	if !a.moveTabTo(moved, a.ws, ws2, 0) {
+		t.Fatal("moveTabTo refused moving the inactive tab")
+	}
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-4" {
+		t.Fatalf("source active after inactive move = %q, want term-4 unchanged", got)
+	}
+	assertTabMRU(t, a.ws, []string{"term-4", "term-3", "term-1"})
+	if got := ws2.active.Get(); got != "term-2" {
+		t.Fatalf("destination active after inactive move = %q, want term-2", got)
+	}
+	assertTabMRU(t, ws2, []string{"term-2", destFirst.key})
+}
+
+// TestRefusedMoveLeavesActiveAndMRU checks a refused transfer changes
+// neither window's active tab nor history.
+func TestRefusedMoveLeavesActiveAndMRU(t *testing.T) {
+	app, a := start(t, config.Default())
+	_ = app
+	threeTabs(t, app, a)
+	app.Press("id:tab-term-1")
+	app.Settle()
+	ws2 := a.NewWorkspace(a.ws.scope, config.Default())
+	if a.moveTabTo(a.ws.tab("term-2"), a.ws, a.ws, 0) {
+		t.Fatal("moveTabTo accepted a same-window move")
+	}
+	if a.moveTabTo(a.ws.tab("term-2"), ws2, a.ws, 0) {
+		t.Fatal("moveTabTo accepted a tab its source does not hold")
+	}
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("source active after refused moves = %q, want term-1", got)
+	}
+	assertTabMRU(t, a.ws, []string{"term-1", "term-3", "term-2"})
+	if len(ws2.tabMRU) != 1 || ws2.tabMRU[0] != ws2.tabs.Get()[0].key {
+		t.Fatalf("destination tabMRU after refused moves = %v, want only its first tab", ws2.tabMRU)
+	}
+}
+
+// TestDetachTabToNewWindowLeavesOnlyMovedTabInMRU checks detaching: the
+// new window's initial tab is already gone from its history, leaving
+// only the moved tab.
+func TestDetachTabToNewWindowLeavesOnlyMovedTabInMRU(t *testing.T) {
+	app, a := start(t, config.Default())
+	a.openWindowFn = func(_ *Workspace, content func(wx *core.Scope) core.Node) *core.Window {
+		content(a.ws.scope)
+		return &core.Window{}
+	}
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
+	app.Settle()
+	app.Press("id:tab-term-1")
+	app.Settle()
+	moved := a.ws.tab("term-1")
+	if !a.detachTabToNewWindow(moved, a.ws) {
+		t.Fatal("detach refused")
+	}
+	app.Settle()
+	var newWS *Workspace
+	for _, ws := range a.workspaces {
+		if ws != a.ws && len(ws.tabs.Get()) == 1 && ws.tabs.Get()[0] == moved {
+			newWS = ws
+		}
+	}
+	if newWS == nil {
+		t.Fatal("no detached workspace holds exactly the moved tab")
+	}
+	assertTabMRU(t, newWS, []string{"term-1"})
+	if got := newWS.active.Get(); got != "term-1" {
+		t.Fatalf("detached active = %q, want term-1", got)
+	}
+	if got := a.ws.active.Get(); got != "term-2" {
+		t.Fatalf("source active after detach = %q, want term-2", got)
+	}
+	assertTabMRU(t, a.ws, []string{"term-2"})
+}
+
+// TestReorderTabPreservesActiveAndMRU checks reordering the bar changes
+// neither the shown tab nor its history, and the next close still uses it.
+func TestReorderTabPreservesActiveAndMRU(t *testing.T) {
+	app, a := start(t, config.Default())
+	threeTabs(t, app, a)
+	app.Press("id:tab-term-1")
+	app.Settle()
+	app.Press("id:tab-term-3")
+	app.Settle()
+	app.Press("id:tab-term-1")
+	app.Settle()
+	assertTabMRU(t, a.ws, []string{"term-1", "term-3", "term-2"})
+	a.ws.scope.Post(func() { a.ws.reorderTab(a.ws.tab("term-3"), 0) })
+	app.Settle()
+	if got := tabOrder(app); !equalStrings(got, []string{"term-3", "term-1", "term-2"}) {
+		t.Fatalf("order after reorder = %v, want term-3,term-1,term-2", got)
+	}
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active after reorder = %q, want term-1 unchanged", got)
+	}
+	assertTabMRU(t, a.ws, []string{"term-1", "term-3", "term-2"})
+	closeTabByButton(t, app, a, "term-1")
+	if got := a.ws.active.Get(); got != "term-3" {
+		t.Fatalf("active after closing term-1 = %q, want term-3 from history (positional would pick term-2)", got)
 	}
 }
 

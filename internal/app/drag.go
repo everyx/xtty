@@ -111,25 +111,27 @@ func (a *App) moveTabTo(tab *Tab, fromWS, toWS *Workspace, idx int) bool {
 		scope = fromWS.scope
 	}
 	scope.Batch(func() {
+		// The source keeps the same replacement rule as a close: its most
+		// recently active survivor, else the tab at the moved tab's old
+		// index. The moved tab leaves the source history and enters the
+		// destination's at the front, ahead of its previous active tab.
+		wasActive := fromWS.active.Get() == tab.key
+		fromWS.forgetTabMRU(tab.key)
 		nextSrc := make([]*Tab, 0, len(src)-1)
 		nextSrc = append(nextSrc, src[:fi]...)
 		nextSrc = append(nextSrc, src[fi+1:]...)
 		fromWS.tabs.Set(nextSrc)
 		if len(nextSrc) == 0 {
-			fromWS.active.Set("")
-		} else if fromWS.active.Get() == tab.key {
-			ni := fi
-			if ni > len(nextSrc)-1 {
-				ni = len(nextSrc) - 1
-			}
-			fromWS.active.Set(nextSrc[ni].key)
+			fromWS.activateTab("")
+		} else if wasActive {
+			fromWS.activateTab(fromWS.tabAfterRemove(nextSrc, fi))
 		}
 		nextDst := make([]*Tab, 0, len(dst)+1)
 		nextDst = append(nextDst, dst[:idx]...)
 		nextDst = append(nextDst, tab)
 		nextDst = append(nextDst, dst[idx:]...)
 		toWS.tabs.Set(nextDst)
-		toWS.active.Set(tab.key)
+		toWS.activateTab(tab.key)
 	})
 	toWS.focusPanel(tab, tab.activePanel.Get())
 	if len(fromWS.tabs.Get()) == 0 {
