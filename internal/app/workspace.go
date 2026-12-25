@@ -2531,12 +2531,13 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 	colors := cx.Palette()
 	selected := func() bool { return w.active.Get() == t.key }
 	fill := func(alpha float32) core.Color { return tint(colors.Accent, alpha) }
+	const tabTitleFontSize = 13
 	// Fixed height: the close button comes and goes with hover, and a row
 	// that grew for it would push the tabs below down and back.
 	style := core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Height: core.Pt(tabRowHeight),
 		Padding: core.Symmetric(6, 8), CornerRadius: 8, Overflow: core.Hidden, Width: core.Pct(100)}
 	textStyle := func() core.Style {
-		s := core.Style{FontSize: 13, Color: mutedInk(cx)}
+		s := core.Style{FontSize: tabTitleFontSize, Color: mutedInk(cx)}
 		if selected() {
 			s.Color, s.FontWeight = colors.Text, core.FontWeightMedium
 		}
@@ -2553,25 +2554,22 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 		}}
 	// When the title is trimmed to fit, hanging the pointer over the tab
 	// shows the whole of it, as a button's tip does. The Show gates the tip
-	// on the title actually overflowing its row: the row's laid-out width
-	// (reported by OnLayout) against the title's measured width, less the
-	// close button's room while it is showing.
+	// on the title actually overflowing its box: the box's laid-out width
+	// (reported by the title's OnLayout) against the title's measured width.
 	titleFunc := func() string { return w.tabTitle(t) }
-	rowWidth := core.NewSignal(cx, core.Points(0))
-	truncated := func() bool {
-		avail := rowWidth.Get() - 16
-		if selected() || t.hover.Get() {
-			avail -= 28
-		}
-		if avail <= 0 {
+	titleWidth := core.NewSignal(cx, core.Points(0))
+	titleOverflows := func() bool {
+		width := titleWidth.Get()
+		if width <= 0 {
 			return false
 		}
-		font := core.Font{Size: 13}
+		font := core.Font{Size: tabTitleFontSize}
 		if selected() {
 			font.Weight = core.FontWeightMedium
 		}
-		return core.Points(cx.MeasureText(titleFunc(), font).Width) > avail
+		return core.Points(cx.MeasureText(titleFunc(), font).Width) > width
 	}
+	truncated := titleOverflows
 	uiColors := ui.ColorsOf(cx)
 	tip := core.Show{When: truncated, Then: func(*core.Scope) core.Node {
 		return core.View{Style: core.Style{CornerRadius: ui.RadiusSmall, Padding: core.Symmetric(4, 8), MaxWidth: core.Pt(280)},
@@ -2590,7 +2588,6 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 		},
 		OnLayout: func(b core.Bounds) {
 			w.tabBounds[t.key] = b
-			rowWidth.Set(b.Size.Width)
 		},
 		OnMouseDown: func(ev core.MouseButtonEvent) { w.snapshotDragStart(t, ev) },
 		OnMouseUp: func(ev core.MouseButtonEvent) {
@@ -2638,8 +2635,25 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 		Children: []core.Node{
 			// ContentFunc, not a captured string: the title and directory
 			// signals change as the program runs, long after the tab is built.
-			core.Text{ContentFunc: titleFunc, MaxLines: 1,
-				Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1)}, StyleFunc: textStyle},
+			core.Text{ContentFunc: titleFunc, MaxLines: 1, EllipsizeMode: core.EllipsizeClip,
+				OnLayout: func(b core.Bounds) { titleWidth.Set(b.Size.Width) },
+				Style:    core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1)},
+				StyleFunc: func() core.Style {
+					s := textStyle()
+					if titleOverflows() {
+						// Fade only the overflow edge over the last 1em; the other side stays opaque.
+						angle := float32(90) // left to right: right edge fades in LTR
+						if cx.Env().RTL() {
+							angle = 270 // right to left: left edge fades in RTL
+						}
+						opaque, clear := core.RGBA(0xffffff, 1), core.RGBA(0xffffff, 0)
+						s.Mask = &core.Gradient{Kind: core.GradientLinear, Angle: angle, Stops: []core.ColorStop{
+							{Color: opaque, At: core.Pt(titleWidth.Get() - tabTitleFontSize)},
+							{Color: clear},
+						}}
+					}
+					return s
+				}},
 			// Always mounted and faded instead: the row's fixed height
 			// already reserves its room, so nothing jumps when it shows.
 			core.View{StyleFunc: func() core.Style {

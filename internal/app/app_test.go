@@ -413,6 +413,188 @@ func TestTabTitleTooltip(t *testing.T) {
 	}
 }
 
+// tabTitleViewIn returns the tab row's title view, or nil while the row is
+// not mounted, so polling predicates retry instead of failing the test.
+func tabTitleViewIn(app *nsgotest.App, key string) *nsgotest.View {
+	rows := app.Query("id:tab-" + key)
+	if len(rows) != 1 {
+		return nil
+	}
+	for _, c := range rows[0].Children {
+		if c.Kind == nsgotest.KindText {
+			return c
+		}
+	}
+	return nil
+}
+
+// tabTitleView returns the tab row's title view: its direct text child.
+func tabTitleView(t *testing.T, app *nsgotest.App, key string) *nsgotest.View {
+	t.Helper()
+	title := tabTitleViewIn(app, key)
+	if title == nil {
+		t.Fatalf("tab %s has no direct text child", key)
+	}
+	return title
+}
+
+// viewMask returns the resolved mask of v, nil when it has none.
+func viewMask(v *nsgotest.View) *core.GradientPaint {
+	if v.Style.Effects == nil {
+		return nil
+	}
+	return v.Style.Effects.Mask
+}
+
+// nearScalar reports whether a and b agree within rounding.
+func nearScalar(a, b float32) bool {
+	d := a - b
+	return d <= 1e-4 && d >= -1e-4
+}
+
+// checkTitleFade asserts an overflowing title's mask fades over its last 1em
+// from the overflow edge, which is the left edge under RTL.
+func checkTitleFade(t *testing.T, title *nsgotest.View, rtl bool) {
+	t.Helper()
+	mask := viewMask(title)
+	if mask == nil {
+		t.Fatal("overflowing title has no mask")
+	}
+	if mask.Kind != core.GradientLinear {
+		t.Fatalf("mask kind = %v, want linear", mask.Kind)
+	}
+	x0, x1 := float32(0), float32(1)
+	if rtl {
+		x0, x1 = 1, 0
+	}
+	if !nearScalar(mask.X0, x0) || !nearScalar(mask.Y0, 0.5) ||
+		!nearScalar(mask.X1, x1) || !nearScalar(mask.Y1, 0.5) {
+		t.Fatalf("mask line = (%v,%v)-(%v,%v), want (%v,0.5)-(%v,0.5)",
+			mask.X0, mask.Y0, mask.X1, mask.Y1, x0, x1)
+	}
+	// 1em at the 13pt tab title size, spelled out as the agreed spec.
+	const fadeSpan = 13
+	w := float32(title.Frame.Size.Width)
+	if w <= fadeSpan {
+		t.Fatalf("title width = %v, want > %v", w, fadeSpan)
+	}
+	if len(mask.Stops) < 2 {
+		t.Fatalf("mask has %d stops, want at least 2", len(mask.Stops))
+	}
+	checkWhite := func(c core.Color, wantAlpha float64) {
+		t.Helper()
+		r, g, b, a := c.Components()
+		if !nearScalar(float32(r), 1) || !nearScalar(float32(g), 1) ||
+			!nearScalar(float32(b), 1) || !nearScalar(float32(a), float32(wantAlpha)) {
+			t.Fatalf("stop color rgba = (%v,%v,%v,%v), want white with alpha %v", r, g, b, a, wantAlpha)
+		}
+	}
+	// NSGo's resolved paint pads an opaque stop at 0 before the fade starts,
+	// so check the opaque stop at the fade start rather than the first stop.
+	start := (w - fadeSpan) / w
+	fadeStart := false
+	for _, s := range mask.Stops {
+		if !nearScalar(s.Offset, start) {
+			continue
+		}
+		checkWhite(s.Color, 1)
+		fadeStart = true
+	}
+	if !fadeStart {
+		t.Fatalf("mask has no opaque white stop at fade start %v: %+v", start, mask.Stops)
+	}
+	last := mask.Stops[len(mask.Stops)-1]
+	if !nearScalar(last.Offset, 1) {
+		t.Fatalf("last stop offset = %v, want 1", last.Offset)
+	}
+	checkWhite(last.Color, 0)
+	prev := float64(1)
+	for i, s := range mask.Stops {
+		_, _, _, a := s.Color.Components()
+		if a > prev+1e-4 {
+			t.Fatalf("stop %d alpha %v rises above previous %v", i, a, prev)
+		}
+		prev = a
+	}
+}
+
+// TestTabTitleFade checks a fitting title stays whole, an overflowing one
+// clips and fades its right edge, its full text stays in the model and tip,
+// and the fade clears when the title fits again.
+func TestTabTitleFade(t *testing.T) {
+	app, a := start(t, config.Default())
+	ts, ok := a.Terminal("term-1")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no first terminal")
+	}
+	row := app.Find("id:tab-term-1")
+	title := tabTitleView(t, app, "term-1")
+	if title.MaxLines != 1 {
+		t.Fatalf("title MaxLines = %d, want 1", title.MaxLines)
+	}
+	if title.Ellipsize != core.EllipsizeClip {
+		t.Fatalf("title Ellipsize = %v, want clip", title.Ellipsize)
+	}
+	if viewMask(title) != nil || viewMask(row) != nil {
+		t.Fatal("a fitting title has a mask")
+	}
+
+	long := "a very long tab title that will not fit the tab bar at all"
+	ts.Term().Feed([]byte("\x1b]2;" + long + "\a"))
+	app.WaitUntil(2*time.Second, func() bool {
+		v := tabTitleViewIn(app, "term-1")
+		return v != nil && viewMask(v) != nil
+	})
+	title = tabTitleView(t, app, "term-1")
+	row = app.Find("id:tab-term-1")
+	if title.Ellipsize != core.EllipsizeClip {
+		t.Fatalf("overflowing title Ellipsize = %v, want clip", title.Ellipsize)
+	}
+	if viewMask(row) != nil {
+		t.Fatal("the tab row itself is masked, want only the title")
+	}
+	checkTitleFade(t, title, false)
+	if title.Text != long {
+		t.Fatalf("title text = %q, want the full title", title.Text)
+	}
+	app.Hover("id:tab-term-1")
+	app.Advance(time.Second)
+	app.Settle()
+	if n := strings.Count(app.Dump(), long); n != 2 {
+		t.Fatalf("full title appears %d times (tab + tip), want 2", n)
+	}
+
+	ts.Term().Feed([]byte("\x1b]2;~\a"))
+	app.WaitUntil(2*time.Second, func() bool {
+		v := tabTitleViewIn(app, "term-1")
+		return v != nil && v.Text == "~" && viewMask(v) == nil
+	})
+}
+
+// TestTabTitleFadeRTL checks the fade mirrors to the left edge under an RTL
+// layout, using NSGo's bidi pseudo-locale.
+func TestTabTitleFadeRTL(t *testing.T) {
+	app, a := start(t, config.Default(), nsgotest.Locale("ar-XB"))
+	ts, ok := a.Terminal("term-1")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no first terminal")
+	}
+	long := "a very long tab title that will not fit the tab bar at all"
+	ts.Term().Feed([]byte("\x1b]2;" + long + "\a"))
+	app.WaitUntil(2*time.Second, func() bool {
+		v := tabTitleViewIn(app, "term-1")
+		return v != nil && viewMask(v) != nil
+	})
+	title := tabTitleView(t, app, "term-1")
+	if title.Ellipsize != core.EllipsizeClip {
+		t.Fatalf("overflowing title Ellipsize = %v, want clip", title.Ellipsize)
+	}
+	if viewMask(app.Find("id:tab-term-1")) != nil {
+		t.Fatal("the tab row itself is masked, want only the title")
+	}
+	checkTitleFade(t, title, true)
+}
+
 // TestSizeHUDShowsGridSize checks the resize pill names the active
 // terminal's grid size and hides again once the resize settles.
 func TestSizeHUDShowsGridSize(t *testing.T) {
