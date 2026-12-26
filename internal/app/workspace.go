@@ -167,9 +167,18 @@ type Workspace struct {
 	// become a drag; dragActive means the desktop drag session started.
 	// dragKey/dragDY/dragSlot are signals so the dragged row, its siblings
 	// and the insertion indicator re-render as the pointer moves.
-	tabBounds   map[string]core.Bounds
-	tabListSize core.Size
-	dragKey     *core.Signal[string]
+	tabBounds    map[string]core.Bounds
+	tabListSize  core.Size
+	tabScrollRef *core.Ref
+	tabScrollY   *core.Signal[core.Points]
+	// dragHover records the pointer over this window's tab list during a
+	// drag, with dragHoverMine marking the source's own drag. The scroll
+	// timer is armed once, on this workspace's scope.
+	dragHover      bool
+	dragHoverMine  bool
+	dragHoverY     core.Points
+	dragScrollStop func() bool
+	dragKey        *core.Signal[string]
 	// dragInSlot is this window's claim in a cross-window drag (-1 = none).
 	dragInSlot *core.Signal[int]
 	// dragGhost is the mirrored row shown while another window's drag
@@ -257,8 +266,8 @@ func (a *App) newWorkspaceWithTabs(cx *core.Scope, c config.Config, opts []xtter
 		topSuppressed: core.NewSignal(cx, false),
 		hudText:       core.NewSignal(cx, ""), hudAlpha: core.NewSignal(cx, float32(0)),
 		menuOpen: core.NewSignal(cx, ""), areaFrame: core.NewSignal(cx, core.Bounds{}),
-		tabBounds: map[string]core.Bounds{},
-		dragKey:   core.NewSignal(cx, ""), dragDY: core.NewSignal(cx, core.Points(0)), dragSlot: core.NewSignal(cx, 0), dragInSlot: core.NewSignal(cx, -1), dragGhost: core.NewSignal[*tabDragGhost](cx, nil), barWidthSig: core.NewSignal(cx, a.barWidthInit)}
+		tabBounds: map[string]core.Bounds{}, tabScrollRef: &core.Ref{}, tabScrollY: core.NewSignal(cx, core.Points(0)),
+		dragKey: core.NewSignal(cx, ""), dragDY: core.NewSignal(cx, core.Points(0)), dragSlot: core.NewSignal(cx, 0), dragInSlot: core.NewSignal(cx, -1), dragGhost: core.NewSignal[*tabDragGhost](cx, nil), barWidthSig: core.NewSignal(cx, a.barWidthInit)}
 	// Register for app-level panel ownership (see wsOfPanel); Cleanup
 	// runs only at real disposal, so a close the user cancels (the
 	// confirm dialog) never unregisters a live workspace. The persisted
@@ -649,6 +658,7 @@ func (w *Workspace) activateTab(key string) {
 	w.forgetTabMRU(key)
 	w.tabMRU = append([]string{key}, w.tabMRU...)
 	w.active.Set(key)
+	w.scope.Post(func() { w.revealTab(key) })
 }
 
 // forgetTabMRU drops key from the MRU history, when a tab leaves this
@@ -1694,7 +1704,13 @@ var appPassKeys = []string{
 const (
 	// tabBarWidth is the sidebar's default width; dragged between
 	// tabBarMinWidth and tabBarMaxWidth, double-clicked back to this.
-	tabRowHeight   = 36
+	tabRowHeight     = 36
+	tabListGap       = 4
+	tabPitch         = tabRowHeight + tabListGap
+	tabTitleFontSize = 13
+	// tabFadeSpan is 1em at the tab title, shared by the title's overflow
+	// mask and the tab list's top/bottom fade.
+	tabFadeSpan    = tabTitleFontSize
 	tabBarWidth    = 180
 	tabBarMinWidth = 140
 	tabBarMaxWidth = 400
@@ -1888,10 +1904,23 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 	// is fixed at the final width while the inner surface slides in clipped.
 	tabs := core.Each(w.tabs.Get, func(t *Tab) string { return t.key },
 		func(cx *core.Scope, t func() *Tab, _ func() int) core.Node { return w.tabItem(cx, t()) })
+	// The content view fills at least the viewport and drags the window on
+	// its blank room. It must be the nearest WindowDrag owner: the Scroll
+	// itself counts as press-taking, so WindowDragOn only on the outer list
+	// would be blocked by it.
+	tabContent := core.View{TestID: "tab-list-content", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
+		Style: core.Style{Direction: core.Column, Gap: tabListGap, MinHeight: core.Pct(100),
+			AlignItems: core.AlignStretch, Width: core.Pct(100)},
+		Children: []core.Node{tabs}}
+	tabScroll := core.Scroll{TestID: "tab-scroll", Ref: w.tabScrollRef,
+		Behavior: core.ScrollBehavior{FadingEdge: core.FadingEdgeBoth(tabFadeSpan)},
+		OnScroll: w.tabScrollChanged,
+		Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Width: core.Pct(100)},
+		Children: []core.Node{tabContent}}
 	// The tab list takes the height the controls and footer leave, so the
 	// footer stays at the bottom; its blank room is the window's drag
 	// handle, the tabs in it being controls of their own.
-	tabListStyle := core.Style{Direction: core.Column, Gap: 4, MinWidth: core.Pt(0), MinHeight: core.Pt(0), FlexGrow: 1, Position: core.Relative,
+	tabListStyle := core.Style{MinWidth: core.Pt(0), MinHeight: core.Pt(0), FlexGrow: 1, Position: core.Relative,
 		Overflow: core.Hidden, AlignItems: core.AlignStretch, Width: core.Pct(100)}
 	search := ui.IconButton{Icon: lucide.Search, Label: i18n.T(cx, i18n.Search), TestID: "search-toggle", Size: shellButtonSize,
 		IconSize: shellIconSize, Tint: iconTint, Selected: w.searchOpen.Get, OnPress: func() {
@@ -1923,7 +1952,7 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 			OnValueDrop:      func(ev core.ValueDropEvent) { w.valueDropped(ev) },
 		},
 			OnLayout: func(b core.Bounds) { w.tabListSize = b.Size },
-			Style:    tabListStyle, Children: []core.Node{tabs, w.tabDragGhostView(cx), w.tabDragIndicator(cx), w.tabDragInIndicator(cx)}},
+			Style:    tabListStyle, Children: []core.Node{tabScroll, w.tabDragGhostView(cx), w.tabDragIndicator(cx), w.tabDragInIndicator(cx)}},
 		footer,
 	}}
 	barBody := core.View{StyleFunc: func() core.Style {
@@ -2081,6 +2110,15 @@ func (w *Workspace) barResizeHandle() core.Node {
 // as a drag rather than a click.
 const tabDragThreshold core.Points = 6
 
+// Drag auto-scroll: near either edge a 16ms tick moves the list from min to
+// max points per tick as the pointer nears the edge.
+const (
+	tabDragScrollTick             = 16 * time.Millisecond
+	tabDragScrollZone core.Points = 24
+	tabDragScrollMin  core.Points = 4
+	tabDragScrollMax  core.Points = 12
+)
+
 // tabDragType is the payload type of a cross-window tab drag.
 const tabDragType = "io.github.everyx.xtty.tab"
 
@@ -2103,6 +2141,16 @@ func (w *Workspace) snapshotDragStart(t *Tab, ev core.MouseButtonEvent) {
 	if w.barMode.Get() != sidebarRest || w.sidebarLocked() {
 		return
 	}
+	tabs := w.tabs.Get()
+	idx := -1
+	for i, x := range tabs {
+		if x == t {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return
+	}
 	b, ok := w.tabBounds[t.key]
 	if ok && ev.Position.X >= b.Size.Width-32 {
 		return
@@ -2113,14 +2161,24 @@ func (w *Workspace) snapshotDragStart(t *Tab, ev core.MouseButtonEvent) {
 	if ok {
 		w.dragGrabY = b.Origin.Y + ev.Position.Y
 	} else {
-		w.dragGrabY = ev.Position.Y
+		w.dragGrabY = core.Points(idx*tabPitch) + ev.Position.Y
 	}
-	w.dragBounds = make(map[string]core.Bounds, len(w.tabBounds))
-	for k, bb := range w.tabBounds {
-		w.dragBounds[k] = bb
+	// Fill every row's bounds from its layout when built, else from the
+	// fixed row pitch: lazy Each placeholders far from the viewport have no
+	// layout to report, yet drag slots and the indicator still need them.
+	w.dragBounds = make(map[string]core.Bounds, len(tabs))
+	for i, x := range tabs {
+		if bb, ok := w.tabBounds[x.key]; ok {
+			w.dragBounds[x.key] = bb
+			continue
+		}
+		w.dragBounds[x.key] = core.Bounds{
+			Origin: core.Point{Y: core.Points(i * tabPitch)},
+			Size:   core.Size{Width: w.tabListSize.Width, Height: tabRowHeight},
+		}
 	}
 	w.dragOthers = nil
-	for _, x := range w.tabs.Get() {
+	for _, x := range tabs {
 		if x != t {
 			w.dragOthers = append(w.dragOthers, x)
 		}
@@ -2209,6 +2267,8 @@ func (w *Workspace) finishTabDrag(tab *Tab, token uint64, res desktop.DragResult
 
 // clearDragHover drops this window's cross-window claim and ghost.
 func (w *Workspace) clearDragHover() {
+	w.stopDragScrollTimer()
+	w.dragHover, w.dragHoverMine, w.dragHoverY = false, false, 0
 	if w.dragInSlot.Get() != -1 {
 		w.dragInSlot.Set(-1)
 	}
@@ -2241,10 +2301,104 @@ func (w *Workspace) forgetTabDrag(t *Tab) {
 	}
 }
 
+// tabContentHeight is the logical height of count tab rows, independent of
+// which rows Each has built near the viewport.
+func tabContentHeight(count int) core.Points {
+	if count <= 0 {
+		return 0
+	}
+	return core.Points(count*tabPitch - tabListGap)
+}
+
+// tabSlotAtContentY counts the tab row centres above content-local y.
+func tabSlotAtContentY(y core.Points, count int) int {
+	slot := 0
+	for i := range count {
+		if core.Points(i*tabPitch)+tabRowHeight/2 < y {
+			slot++
+		} else {
+			break
+		}
+	}
+	return slot
+}
+
+// tabSlotTop is the insertion line's content-local top for full-list slot,
+// centered in the 4pt gap above the row at that slot (or below the last row).
+func tabSlotTop(slot, count int) core.Points {
+	if count <= 0 {
+		return 0
+	}
+	slot = min(max(slot, 0), count)
+	return max(core.Points(slot*tabPitch-3), 0)
+}
+
+// tabRevealOffset returns the nearest scroll offset that shows row index of
+// count whole in a viewport, clamped to the scrollable range.
+func tabRevealOffset(index, count int, offset, viewport core.Points) core.Points {
+	if index < 0 || index >= count || viewport <= 0 {
+		return offset
+	}
+	top := core.Points(index * tabPitch)
+	bottom := top + tabRowHeight
+	to := offset
+	if top < offset {
+		to = top
+	} else if bottom > offset+viewport {
+		to = bottom - viewport
+	}
+	return min(max(to, 0), max(tabContentHeight(count)-viewport, 0))
+}
+
+// tabScrollChanged records a fresh scroll offset. Stale reports still carry
+// the pre-command offset before an app-requested scroll lands, so they must
+// not regress tabScrollY.
+func (w *Workspace) tabScrollChanged(e core.ScrollEvent) {
+	if e.Stale {
+		return
+	}
+	w.tabScrollY.Set(e.Offset.Y)
+	if w.dragHover {
+		w.syncDragAfterScroll()
+	}
+}
+
+// revealTab scrolls key's row into the tab viewport if it is active and
+// not already visible. It works from the fixed row pitch so unbuilt lazy
+// rows can still be revealed.
+func (w *Workspace) revealTab(key string) {
+	if w.active.Get() != key || w.tabListSize.Height <= 0 {
+		return
+	}
+	tabs := w.tabs.Get()
+	idx := -1
+	for i, t := range tabs {
+		if t.key == key {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	from := w.tabScrollY.Get()
+	to := tabRevealOffset(idx, len(tabs), from, w.tabListSize.Height)
+	if to == from {
+		return
+	}
+	animated := !w.scope.Env().ReduceMotion()
+	w.tabScrollRef.ScrollTo(core.Point{Y: to}, animated)
+	// Keep the logical offset in step with the request; fresh reports
+	// confirm it once the platform applies it.
+	w.tabScrollY.Set(to)
+}
+
 // clearTabDrag forgets the press snapshot and clears every window's
 // cross-window hover claim/ghost. It is idempotent and safe on a disposed
 // source window.
 func (w *Workspace) clearTabDrag() {
+	w.stopDragScrollTimer()
+	w.dragHover, w.dragHoverMine, w.dragHoverY = false, false, 0
 	w.dragSeq++
 	w.dragTab = nil
 	w.dragActive = false
@@ -2284,20 +2438,108 @@ func (w *Workspace) tabDragSlot(dy core.Points) int {
 	return slot
 }
 
-// slotAtListY is the insertion index among this window's tabs for a
-// pointer at list-local Y: rows whose centre is above it count before it.
-func (w *Workspace) slotAtListY(y core.Points) int {
-	slot := 0
-	for _, t := range w.tabs.Get() {
-		b, ok := w.tabBounds[t.key]
-		if !ok {
-			continue
-		}
-		if b.Origin.Y+b.Size.Height/2 < y {
-			slot++
-		}
+// slotAtContentY is the insertion index among this window's tabs for a
+// pointer at scroll-content Y: rows whose centre is above it count before it.
+func (w *Workspace) slotAtContentY(y core.Points) int {
+	return tabSlotAtContentY(y, len(w.tabs.Get()))
+}
+
+// tabDragScrollSpeed is how far one auto-scroll tick moves the list with the
+// pointer at viewport-local pointerY: zero outside the edge bands, ramping
+// from min at their inner edge to max at the viewport edge.
+func tabDragScrollSpeed(pointerY, height core.Points) core.Points {
+	if height <= 0 {
+		return 0
 	}
-	return slot
+	// Keep the top and bottom bands from overlapping on a tiny viewport.
+	inner := min(tabDragScrollZone, height/4)
+	if inner <= 0 {
+		return 0
+	}
+	ramp := func(past core.Points) core.Points {
+		t := min(max(past/inner, 0), 1)
+		return tabDragScrollMin + t*(tabDragScrollMax-tabDragScrollMin)
+	}
+	switch {
+	case pointerY < inner:
+		return -ramp(inner - pointerY)
+	case pointerY > height-inner:
+		return ramp(pointerY - (height - inner))
+	}
+	return 0
+}
+
+// armDragScroll starts the single auto-scroll timer on the workspace scope
+// when the pointer is in an edge band and none is armed.
+func (w *Workspace) armDragScroll() {
+	if w.dragScrollStop != nil || !w.dragHover {
+		return
+	}
+	if tabDragScrollSpeed(w.dragHoverY, w.tabListSize.Height) == 0 {
+		return
+	}
+	w.scope.Run(func() {
+		w.dragScrollStop = w.scope.AfterFunc(tabDragScrollTick, w.dragScrollTick)
+	})
+}
+
+// stopDragScrollTimer cancels the auto-scroll timer without touching the
+// pointer-hover state that OnScroll syncing still needs.
+func (w *Workspace) stopDragScrollTimer() {
+	if w.dragScrollStop != nil {
+		w.dragScrollStop()
+		w.dragScrollStop = nil
+	}
+}
+
+// updateDragScroll stops the timer outside the edge bands and arms it inside.
+func (w *Workspace) updateDragScroll() {
+	if tabDragScrollSpeed(w.dragHoverY, w.tabListSize.Height) == 0 {
+		w.stopDragScrollTimer()
+		return
+	}
+	w.armDragScroll()
+}
+
+// dragScrollTick moves the list by one step while the pointer stays in an
+// edge band, stopping at the content ends until the pointer moves again.
+func (w *Workspace) dragScrollTick() {
+	w.dragScrollStop = nil
+	if !w.dragHover {
+		return
+	}
+	speed := tabDragScrollSpeed(w.dragHoverY, w.tabListSize.Height)
+	if speed == 0 {
+		return
+	}
+	cur := w.tabScrollY.Get()
+	maxScroll := max(tabContentHeight(len(w.tabs.Get()))-w.tabListSize.Height, 0)
+	to := min(max(cur+speed, 0), maxScroll)
+	if to == cur {
+		return
+	}
+	w.tabScrollRef.ScrollTo(core.Point{Y: to}, false)
+	w.tabScrollY.Set(to)
+	w.syncDragAfterScroll()
+	w.armDragScroll()
+}
+
+// syncDragAfterScroll re-evaluates the drag slot from the pointer at the
+// viewport position it was last seen, using the new scroll offset.
+func (w *Workspace) syncDragAfterScroll() {
+	if !w.dragHover {
+		return
+	}
+	y := w.dragHoverY + w.tabScrollY.Get()
+	if w.dragHoverMine {
+		if w.dragTab != nil && w.dragActive {
+			w.setTabDragOffset(w.dragTab, y-w.dragGrabY)
+		}
+		return
+	}
+	if w.dragGhost.Get() != nil {
+		w.dragInSlot.Set(w.slotAtContentY(y))
+	}
 }
 
 // pointerInTab reports whether p (tab-local points) is still over t's row.
@@ -2346,21 +2588,7 @@ func (w *Workspace) tabDragGhostView(cx *core.Scope) core.Node {
 func (w *Workspace) tabDragInIndicator(cx *core.Scope) core.Node {
 	return core.Show{When: func() bool { return w.dragInSlot.Get() >= 0 }, Then: func(*core.Scope) core.Node {
 		return core.View{TestID: "tab-drag-in-indicator", StyleFunc: func() core.Style {
-			tabs := w.tabs.Get()
-			slot := w.dragInSlot.Get()
-			top := core.Points(0)
-			if len(tabs) > 0 {
-				// A row with no layout yet has no slot to point at.
-				b, ok := w.tabBounds[tabs[min(slot, len(tabs)-1)].key]
-				if !ok {
-					return core.Style{Display: core.DisplayNone}
-				}
-				if slot < len(tabs) {
-					top = b.Origin.Y - 3
-				} else {
-					top = b.Origin.Y + b.Size.Height + 1
-				}
-			}
+			top := tabSlotTop(w.dragInSlot.Get(), len(w.tabs.Get())) - w.tabScrollY.Get()
 			if top < 0 {
 				top = 0
 			}
@@ -2398,20 +2626,28 @@ func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
 		return
 	}
 	if p.from == w {
-		w.setTabDragOffset(p.tab, ev.Position.Y-w.dragGrabY)
+		w.dragHover, w.dragHoverMine, w.dragHoverY = true, true, ev.Position.Y
+		w.setTabDragOffset(p.tab, ev.Position.Y+w.tabScrollY.Get()-w.dragGrabY)
+		w.updateDragScroll()
 		return
 	}
 	if w.barMode.Get() != sidebarRest || w.sidebarLocked() || w.barDragging {
+		w.clearDragHover()
 		return
 	}
-	w.dragInSlot.Set(w.slotAtListY(ev.Position.Y))
+	w.dragHover, w.dragHoverMine, w.dragHoverY = true, false, ev.Position.Y
+	w.dragInSlot.Set(w.slotAtContentY(ev.Position.Y + w.tabScrollY.Get()))
 	w.dragGhost.Set(&tabDragGhost{tabDragPayload: p, pos: ev.Position})
+	w.updateDragScroll()
 }
 
 // valueDragLeft clears a target window's hover claim/ghost. Leaving the
-// source's own list keeps its ghost/indicator until the session ends.
+// source's own list stops auto-scroll but keeps its ghost/indicator until
+// the session ends.
 func (w *Workspace) valueDragLeft(ev core.ValueDropEvent) {
 	if w.dragSess != nil && ev.SessionID == w.dragSess.ID() {
+		w.stopDragScrollTimer()
+		w.dragHover, w.dragHoverMine, w.dragHoverY = false, false, 0
 		return
 	}
 	w.clearDragHover()
@@ -2432,10 +2668,10 @@ func (w *Workspace) valueDropped(ev core.ValueDropEvent) {
 		if _, ok := w.dragBounds[tab.key]; !ok {
 			return
 		}
-		w.reorderTab(tab, w.tabDragSlot(ev.Position.Y-w.dragGrabY))
+		w.reorderTab(tab, w.tabDragSlot(ev.Position.Y+w.tabScrollY.Get()-w.dragGrabY))
 		return
 	}
-	if w.app.moveTabTo(tab, owner, w, w.slotAtListY(ev.Position.Y)) {
+	if w.app.moveTabTo(tab, owner, w, w.slotAtContentY(ev.Position.Y+w.tabScrollY.Get())) {
 		w.clearDragHover()
 	}
 }
@@ -2488,6 +2724,7 @@ func (w *Workspace) tabDragIndicator(cx *core.Scope) core.Node {
 					top = last.Origin.Y + last.Size.Height + 1
 				}
 			}
+			top -= w.tabScrollY.Get()
 			if top < 0 {
 				top = 0
 			}
@@ -2545,10 +2782,9 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 	selected := func() bool { return w.active.Get() == t.key }
 	fill := func(alpha float32) core.Color { return tint(colors.Accent, alpha) }
 	const (
-		tabTitleFontSize = 13
-		tabCloseSize     = 24
-		tabCloseGap      = 4
-		tabCloseReserve  = tabCloseSize + tabCloseGap
+		tabCloseSize    = 24
+		tabCloseGap     = 4
+		tabCloseReserve = tabCloseSize + tabCloseGap
 	)
 	// Fixed height: the close button comes and goes with hover, and a row
 	// that grew for it would push the tabs below down and back.
@@ -2688,7 +2924,7 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 						opaque, clear := core.RGBA(0xffffff, 1), core.RGBA(0xffffff, 0)
 						width := visibleTitleWidth()
 						s.Mask = &core.Gradient{Kind: core.GradientLinear, Angle: angle, Stops: []core.ColorStop{
-							{Color: opaque, At: core.Pt(max(width-tabTitleFontSize, 0))},
+							{Color: opaque, At: core.Pt(max(width-tabFadeSpan, 0))},
 							{Color: clear, At: core.Pt(width)},
 						}}
 					}
