@@ -55,6 +55,15 @@ func startPrepared(t *testing.T, cfg config.Config, prepare func(a *App, cx *cor
 	return app, a
 }
 
+// quietConfig is the default config with a shell that never prints a prompt
+// or OSC title, so tests driving a tab title by hand do not race the shell's
+// startup output.
+func quietConfig() config.Config {
+	cfg := config.Default()
+	cfg.Terminal.Shell = []string{"/bin/sh", "-c", "exec sleep 30"}
+	return cfg
+}
+
 // startWithWindows mounts the app as nsgo.Run does, with a Linux desktop
 // environment that opens real second windows for multi-window tests.
 func startWithWindows(t *testing.T, cfg config.Config) (*nsgotest.App, *App) {
@@ -453,8 +462,9 @@ func nearScalar(a, b float32) bool {
 }
 
 // checkTitleFade asserts an overflowing title's mask fades over its last 1em
-// from the overflow edge, which is the left edge under RTL.
-func checkTitleFade(t *testing.T, title *nsgotest.View, rtl bool) {
+// from the overflow edge, which is the left edge under RTL, and clears the
+// 28pt close-button reservation when closeShown is true.
+func checkTitleFade(t *testing.T, title *nsgotest.View, rtl, closeShown bool) {
 	t.Helper()
 	mask := viewMask(title)
 	if mask == nil {
@@ -474,9 +484,14 @@ func checkTitleFade(t *testing.T, title *nsgotest.View, rtl bool) {
 	}
 	// 1em at the 13pt tab title size, spelled out as the agreed spec.
 	const fadeSpan = 13
+	const closeReserve = 28
 	w := float32(title.Frame.Size.Width)
-	if w <= fadeSpan {
-		t.Fatalf("title width = %v, want > %v", w, fadeSpan)
+	visible := w
+	if closeShown {
+		visible -= closeReserve
+	}
+	if w <= fadeSpan || visible <= fadeSpan {
+		t.Fatalf("title width = %v, visible width = %v, want both > %v", w, visible, fadeSpan)
 	}
 	if len(mask.Stops) < 2 {
 		t.Fatalf("mask has %d stops, want at least 2", len(mask.Stops))
@@ -491,17 +506,32 @@ func checkTitleFade(t *testing.T, title *nsgotest.View, rtl bool) {
 	}
 	// NSGo's resolved paint pads an opaque stop at 0 before the fade starts,
 	// so check the opaque stop at the fade start rather than the first stop.
-	start := (w - fadeSpan) / w
-	fadeStart := false
+	start := (visible - fadeSpan) / w
+	clear := visible / w
+	fadeStart, cleared := false, false
 	for _, s := range mask.Stops {
-		if !nearScalar(s.Offset, start) {
-			continue
+		if nearScalar(s.Offset, start) {
+			checkWhite(s.Color, 1)
+			fadeStart = true
 		}
-		checkWhite(s.Color, 1)
-		fadeStart = true
+		if nearScalar(s.Offset, clear) {
+			r, g, b, a := s.Color.Components()
+			if nearScalar(float32(r), 1) && nearScalar(float32(g), 1) &&
+				nearScalar(float32(b), 1) && nearScalar(float32(a), 0) {
+				cleared = true
+			}
+		}
+		if s.Offset > clear+1e-4 {
+			if _, _, _, a := s.Color.Components(); a > 1e-4 {
+				t.Fatalf("stop at offset %v has alpha %v after clear %v", s.Offset, a, clear)
+			}
+		}
 	}
 	if !fadeStart {
 		t.Fatalf("mask has no opaque white stop at fade start %v: %+v", start, mask.Stops)
+	}
+	if !cleared {
+		t.Fatalf("mask has no clear white stop at visible edge %v: %+v", clear, mask.Stops)
 	}
 	last := mask.Stops[len(mask.Stops)-1]
 	if !nearScalar(last.Offset, 1) {
@@ -553,7 +583,7 @@ func TestTabTitleFade(t *testing.T) {
 	if viewMask(row) != nil {
 		t.Fatal("the tab row itself is masked, want only the title")
 	}
-	checkTitleFade(t, title, false)
+	checkTitleFade(t, title, false, true)
 	if title.Text != long {
 		t.Fatalf("title text = %q, want the full title", title.Text)
 	}
@@ -592,7 +622,256 @@ func TestTabTitleFadeRTL(t *testing.T) {
 	if viewMask(app.Find("id:tab-term-1")) != nil {
 		t.Fatal("the tab row itself is masked, want only the title")
 	}
-	checkTitleFade(t, title, true)
+	checkTitleFade(t, title, true, true)
+}
+
+// setBoundaryTabTitle feeds key a title whose measured width in the
+// inactive 13pt font sits between width-28 and width: it fits the whole tab
+// but overflows once the 28pt close-button reservation is taken away.
+func setBoundaryTabTitle(t *testing.T, app *nsgotest.App, a *App, key string, width core.Points) string {
+	t.Helper()
+	ts, ok := a.Terminal(key)
+	if !ok || ts.Term() == nil {
+		t.Fatalf("no terminal for %s", key)
+	}
+	var name string
+	a.ws.scope.Post(func() {
+		font := core.Font{Size: 13}
+		for n := 1; n < 1000; n++ {
+			cand := strings.Repeat("a", n)
+			mw := core.Points(a.ws.scope.MeasureText(cand, font).Width)
+			if mw > width-28 && mw <= width {
+				name = cand
+				return
+			}
+		}
+	})
+	app.Settle()
+	if name == "" {
+		t.Fatalf("no title width fits in (%v, %v]", width-28, width)
+	}
+	ts.Term().Feed([]byte("\x1b]2;" + name + "\a"))
+	app.WaitUntil(2*time.Second, func() bool {
+		v := tabTitleViewIn(app, key)
+		return v != nil && v.Text == name
+	})
+	app.Settle()
+	return name
+}
+
+// assertCloseOverlayFrame checks the close button sits 8pt in from the
+// physical trailing edge (the left edge under RTL), 6pt below the row's top,
+// and stays 24pt square.
+func assertCloseOverlayFrame(t *testing.T, app *nsgotest.App, key string, rtl bool) {
+	t.Helper()
+	tab := app.Find("id:tab-" + key).WindowFrame()
+	btn := app.Find("id:tab-close-" + key).WindowFrame()
+	wantX := tab.Origin.X + tab.Size.Width - 8 - 24
+	if rtl {
+		wantX = tab.Origin.X + 8
+	}
+	if diff(btn.Origin.X, wantX) > 1 || diff(btn.Origin.Y, tab.Origin.Y+6) > 1 ||
+		diff(btn.Size.Width, 24) > 0.5 || diff(btn.Size.Height, 24) > 0.5 {
+		t.Fatalf("close overlay frame = %v, want x=%v y=%v 24x24 (tab %v)", btn, wantX, tab.Origin.Y+6, tab)
+	}
+}
+
+// TestTabTitleFadeInactiveUsesWholeTab checks an inactive tab's title uses
+// the full tab width, and hover/selection only masks away the close
+// button's room without reflowing the title.
+func TestTabTitleFadeInactiveUsesWholeTab(t *testing.T) {
+	app, a := start(t, quietConfig())
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
+	app.Settle()
+	rest := tabTitleView(t, app, "term-1")
+	width := rest.Frame.Size.Width
+	tab := app.Find("id:tab-term-1").WindowFrame()
+	if width != tab.Size.Width-16 {
+		t.Fatalf("inactive title width = %v, want tab width %v minus 16pt padding", width, tab.Size.Width)
+	}
+	name := setBoundaryTabTitle(t, app, a, "term-1", width)
+	title := tabTitleView(t, app, "term-1")
+	if title.Frame.Size.Width != width {
+		t.Fatalf("inactive title frame width = %v, want %v", title.Frame.Size.Width, width)
+	}
+	if viewMask(title) != nil {
+		t.Fatal("an inactive title fitting the whole tab has a mask")
+	}
+	if app.Enabled("id:tab-close-term-1") {
+		t.Fatal("the inactive tab's close button is live at rest")
+	}
+
+	// Hovering shows the close button; the boundary title now overflows its
+	// narrower visible width, so it fades and tips without changing layout.
+	app.Hover("id:tab-term-1")
+	app.Advance(time.Second)
+	app.Settle()
+	title = tabTitleView(t, app, "term-1")
+	if title.Frame.Size.Width != width {
+		t.Fatalf("hover changed the title frame width from %v to %v", width, title.Frame.Size.Width)
+	}
+	checkTitleFade(t, title, false, true)
+	if !app.Enabled("id:tab-close-term-1") {
+		t.Fatal("the hovered tab's close button is not live")
+	}
+	if n := strings.Count(app.Dump(), name); n != 2 {
+		t.Fatalf("boundary title appears %d times on hover (tab + tip), want 2", n)
+	}
+
+	// Selecting keeps the close reservation and the title at the same width.
+	app.Press("id:tab-term-1")
+	app.Settle()
+	if !app.Find("role:tab term-1").Props.Selected {
+		t.Fatal("term-1 is not selected")
+	}
+	title = tabTitleView(t, app, "term-1")
+	if title.Frame.Size.Width != width {
+		t.Fatalf("selection changed the title frame width from %v to %v", width, title.Frame.Size.Width)
+	}
+	checkTitleFade(t, title, false, true)
+
+	// Selecting the sibling and moving the pointer there clears the mask:
+	// the boundary title fits the whole tab again.
+	app.Press("id:tab-term-2")
+	app.Settle()
+	app.Hover("id:tab-term-2")
+	app.Advance(time.Second)
+	app.Settle()
+	title = tabTitleView(t, app, "term-1")
+	if viewMask(title) != nil {
+		t.Fatal("the inactive title still has a mask after hover and selection leave")
+	}
+	if app.Enabled("id:tab-close-term-1") {
+		t.Fatal("the inactive tab's close button is live after hover leaves")
+	}
+}
+
+// TestTabTitleFadeInactiveUsesWholeTabRTL checks the same full-width title
+// and mirrored close overlay under an RTL layout.
+func TestTabTitleFadeInactiveUsesWholeTabRTL(t *testing.T) {
+	app, a := start(t, quietConfig(), nsgotest.Locale("ar-XB"))
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
+	app.Settle()
+	rest := tabTitleView(t, app, "term-1")
+	width := rest.Frame.Size.Width
+	_ = setBoundaryTabTitle(t, app, a, "term-1", width)
+	title := tabTitleView(t, app, "term-1")
+	if title.Frame.Size.Width != width || viewMask(title) != nil {
+		t.Fatalf("inactive RTL title frame width = %v (want %v), mask = %v (want nil)",
+			title.Frame.Size.Width, width, viewMask(title))
+	}
+	assertCloseOverlayFrame(t, app, "term-1", true)
+
+	// Hovering the inactive tab shows the mirrored close overlay and fades
+	// the title's physical left edge without changing the title frame.
+	app.Hover("id:tab-term-1")
+	app.Advance(time.Second)
+	app.Settle()
+	title = tabTitleView(t, app, "term-1")
+	if title.Frame.Size.Width != width {
+		t.Fatalf("RTL hover changed title frame width from %v to %v", width, title.Frame.Size.Width)
+	}
+	checkTitleFade(t, title, true, true)
+	assertCloseOverlayFrame(t, app, "term-1", true)
+
+	// Leaving the hover clears the mask.
+	app.Hover("id:tab-term-2")
+	app.Settle()
+	if viewMask(tabTitleView(t, app, "term-1")) != nil {
+		t.Fatal("inactive RTL title still has a mask after hover leaves")
+	}
+
+	// The mirrored close slot is at the physical left; pressing it while the
+	// inactive close is hidden must fall through to the tab and select it.
+	app.PressAt("id:tab-term-1", core.Point{X: 20, Y: 18})
+	app.Settle()
+	if a.ws.active.Get() != "term-1" {
+		t.Fatalf("active after RTL hidden-strip press = %q, want term-1", a.ws.active.Get())
+	}
+}
+
+// TestTabCloseOverlayHitArea checks the trailing close slot selects an
+// inactive tab while hidden, and no longer steals the tab once the close
+// button is shown and hovered.
+func TestTabCloseOverlayHitArea(t *testing.T) {
+	app, a := start(t, quietConfig())
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
+	app.Settle()
+	tab := app.Find("id:tab-term-1").WindowFrame()
+	point := core.Point{X: tab.Size.Width - 20, Y: 18}
+	assertCloseOverlayFrame(t, app, "term-1", false)
+	if app.Enabled("id:tab-close-term-1") {
+		t.Fatal("inactive tab close is live at rest")
+	}
+
+	// No hover first: the hidden overlay lets the press reach the tab.
+	app.PressAt("id:tab-term-1", point)
+	app.Settle()
+	if got := a.ws.active.Get(); got != "term-1" {
+		t.Fatalf("active after hidden-strip press = %q, want term-1", got)
+	}
+	if len(tabItems(app)) != 2 {
+		t.Fatalf("hidden-strip press closed a tab: %d tabs remain", len(tabItems(app)))
+	}
+
+	// Hover the shown button and press the same spot: it closes the tab.
+	app.HoverAt("id:tab-term-1", point)
+	app.Advance(time.Second)
+	app.Settle()
+	if !app.Enabled("id:tab-close-term-1") {
+		t.Fatal("hovered close button is not live")
+	}
+	markAtPrompt(t, a, "term-1")
+	app.PressAt("id:tab-term-1", point)
+	app.Settle()
+	if app.Exists("id:tab-term-1") {
+		t.Fatal("press on the shown close button did not close the tab")
+	}
+	if len(tabItems(app)) != 1 {
+		t.Fatalf("tabs after close = %d, want 1", len(tabItems(app)))
+	}
+}
+
+// TestTabTitleFadeDuringDrag checks dragging one tab hides a selected
+// sibling's close button and widens the title mask back to the full tab,
+// without changing the button's Disabled condition.
+func TestTabTitleFadeDuringDrag(t *testing.T) {
+	app, a := start(t, quietConfig())
+	a.ws.scope.Post(func() { a.addTab(a.ws, "") })
+	app.Settle()
+	ts, ok := a.Terminal("term-2")
+	if !ok || ts.Term() == nil {
+		t.Fatal("no terminal for term-2")
+	}
+	long := "a very long tab title that will not fit the tab bar at all"
+	ts.Term().Feed([]byte("\x1b]2;" + long + "\a"))
+	app.WaitUntil(2*time.Second, func() bool {
+		v := tabTitleViewIn(app, "term-2")
+		return v != nil && viewMask(v) != nil
+	})
+	checkTitleFade(t, tabTitleView(t, app, "term-2"), false, true)
+
+	app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-2", core.Point{X: 20, Y: 18})
+	d := app.ValueDrag()
+	if d == nil {
+		t.Fatal("dragging term-1 did not start a value drag")
+	}
+	app.Advance(time.Second)
+	app.Settle()
+	title := tabTitleView(t, app, "term-2")
+	checkTitleFade(t, title, false, false)
+	wrap := app.Find("id:tab-close-term-2").Parent
+	if wrap == nil || wrap.Style.Opacity != 0 {
+		t.Fatalf("selected sibling's close wrapper opacity = %v, want 0 during drag", wrap)
+	}
+	if !app.Enabled("id:tab-close-term-2") {
+		t.Fatal("Disable condition changed during drag; should stay enabled for the selected tab")
+	}
+	d.Cancel()
+	app.Settle()
+	assertNoDragState(t, a)
+	checkTitleFade(t, tabTitleView(t, app, "term-2"), false, true)
 }
 
 // TestSizeHUDShowsGridSize checks the resize pill names the active
