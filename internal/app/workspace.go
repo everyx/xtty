@@ -2544,10 +2544,15 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 	colors := cx.Palette()
 	selected := func() bool { return w.active.Get() == t.key }
 	fill := func(alpha float32) core.Color { return tint(colors.Accent, alpha) }
-	const tabTitleFontSize = 13
+	const (
+		tabTitleFontSize = 13
+		tabCloseSize     = 24
+		tabCloseGap      = 4
+		tabCloseReserve  = tabCloseSize + tabCloseGap
+	)
 	// Fixed height: the close button comes and goes with hover, and a row
 	// that grew for it would push the tabs below down and back.
-	style := core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Height: core.Pt(tabRowHeight),
+	style := core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(tabRowHeight),
 		Padding: core.Symmetric(6, 8), CornerRadius: 8, Overflow: core.Hidden, Width: core.Pct(100)}
 	textStyle := func() core.Style {
 		s := core.Style{FontSize: tabTitleFontSize, Color: mutedInk(cx)}
@@ -2556,8 +2561,17 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 		}
 		return s
 	}
+	closeShown := func() bool {
+		if w.dragKey.Get() != "" && w.dragKey.Get() != t.key {
+			return false
+		}
+		return selected() || t.hover.Get()
+	}
 	close := ui.IconButton{Icon: lucide.X, Label: i18n.T(cx, i18n.CloseTab), TestID: "tab-close-" + t.key,
-		Size: 24, IconSize: 16.25, Tint: func() core.Color { return colors.Text },
+		Size: tabCloseSize, IconSize: 16.25, Tint: func() core.Color { return colors.Text },
+		// Keep Disabled on the old condition rather than closeShown: a selected
+		// tab's button stays enabled (though hidden and untargetable) during a
+		// sibling drag, preserving enablement semantics.
 		Disabled: func() bool { return !(selected() || t.hover.Get()) },
 		OnPress: func() {
 			if w.sidebarLocked() {
@@ -2567,12 +2581,23 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 		}}
 	// When the title is trimmed to fit, hanging the pointer over the tab
 	// shows the whole of it, as a button's tip does. The Show gates the tip
-	// on the title actually overflowing its box: the box's laid-out width
-	// (reported by the title's OnLayout) against the title's measured width.
+	// on the title actually overflowing its visible width: the box's
+	// laid-out width (reported by the title's OnLayout) less the room the
+	// shown close button needs, against the title's measured width.
 	titleFunc := func() string { return w.tabTitle(t) }
 	titleWidth := core.NewSignal(cx, core.Points(0))
-	titleOverflows := func() bool {
+	visibleTitleWidth := func() core.Points {
 		width := titleWidth.Get()
+		if width <= 0 {
+			return 0
+		}
+		if !closeShown() {
+			return width
+		}
+		return max(width-tabCloseReserve, 0)
+	}
+	titleOverflows := func() bool {
+		width := visibleTitleWidth()
 		if width <= 0 {
 			return false
 		}
@@ -2654,30 +2679,37 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 				StyleFunc: func() core.Style {
 					s := textStyle()
 					if titleOverflows() {
-						// Fade only the overflow edge over the last 1em; the other side stays opaque.
+						// Fade only the overflow edge over the last 1em; the other side stays opaque,
+						// and when the close button shows, the mask clears its trailing room.
 						angle := float32(90) // left to right: right edge fades in LTR
 						if cx.Env().RTL() {
 							angle = 270 // right to left: left edge fades in RTL
 						}
 						opaque, clear := core.RGBA(0xffffff, 1), core.RGBA(0xffffff, 0)
+						width := visibleTitleWidth()
 						s.Mask = &core.Gradient{Kind: core.GradientLinear, Angle: angle, Stops: []core.ColorStop{
-							{Color: opaque, At: core.Pt(titleWidth.Get() - tabTitleFontSize)},
-							{Color: clear},
+							{Color: opaque, At: core.Pt(max(width-tabTitleFontSize, 0))},
+							{Color: clear, At: core.Pt(width)},
 						}}
 					}
 					return s
 				}},
-			// Always mounted and faded instead: the row's fixed height
-			// already reserves its room, so nothing jumps when it shows.
+			// Overlay the close button on the trailing edge instead of
+			// taking row width, so the title uses the whole tab and never
+			// reflows when the button fades in or out.
 			core.View{StyleFunc: func() core.Style {
+				shown := closeShown()
 				o := float32(0)
-				if selected() || t.hover.Get() {
+				if shown {
 					o = 1
 				}
-				if w.dragKey.Get() != "" && w.dragKey.Get() != t.key {
-					o = 0
+				pointer := core.PointerEventsNone
+				if shown {
+					pointer = core.PointerEventsOn
 				}
-				return core.Style{Opacity: core.Alpha(o), Transition: fadeTransition(cx, paneFade)}
+				return core.Style{Position: core.Absolute, Top: core.Pt((tabRowHeight - tabCloseSize) / 2), Right: core.Pt(8),
+					Width: core.Pt(tabCloseSize), Height: core.Pt(tabCloseSize), ZIndex: 1,
+					Opacity: core.Alpha(o), PointerEvents: pointer, Transition: fadeTransition(cx, paneFade)}
 			}, Children: []core.Node{close}},
 		}}
 }
