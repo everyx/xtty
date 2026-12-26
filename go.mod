@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/godbus/dbus/v5 v5.1.0
-	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261222.0.20261222213058-54f93dde6446
+	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261226.0.20261226052430-707d942ea9fc
 	github.com/spf13/cobra v1.10.2
 )
 
