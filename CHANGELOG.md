@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.4.0](https://github.com/everyx/xtty/compare/v0.3.0...v0.4.0) (2026-12-26)
+
+
+### Features
+
+* **intent:** implement Terminal Intent D-Bus launch interface ([bda39af](https://github.com/everyx/xtty/commit/bda39af0bcbb697979652c4480301580a0c9338e)), closes [#43](https://github.com/everyx/xtty/issues/43)
+* **keys:** add sidebar toggle and remove split shortcuts ([c7535d9](https://github.com/everyx/xtty/commit/c7535d99d7318d871062257ed4e8a25a1b9be044)), closes [#49](https://github.com/everyx/xtty/issues/49)
+* **launch:** run commands for xdg-terminal-exec ([d54c161](https://github.com/everyx/xtty/commit/d54c161d81b8008870615aab38a130c38b9f8d69)), closes [#44](https://github.com/everyx/xtty/issues/44)
+* **tabs:** extend inactive tab titles across the full tab ([4fd8435](https://github.com/everyx/xtty/commit/4fd84351b31423ee430174b8ddd17f573e468cd9))
+* **tabs:** fade overflowing tab titles instead of ellipsis ([d1c6a34](https://github.com/everyx/xtty/commit/d1c6a347b6cd9952ab523cda68f1d6512ca8573c))
+* **terminal:** wire Linux primary selection and middle-click paste ([95bebf0](https://github.com/everyx/xtty/commit/95bebf0246b5177cf0590b275944b39c24139a1a))
+
+
+### Bug Fixes
+
+* **deps:** upgrade NSGo to main 707d942ea ([d1e0a4e](https://github.com/everyx/xtty/commit/d1e0a4eb27063f0da3d76867cd27463c4f7804a8))
+* **tabs:** return to most recently active tab on close ([7e3f83e](https://github.com/everyx/xtty/commit/7e3f83e9e8fd2ea7ae7f7746e7de01e7c2882205))
+
 ## [0.3.0](https://github.com/everyx/xtty/compare/v0.2.0...v0.3.0) (2026-12-22)
 
 
