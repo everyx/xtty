@@ -33,7 +33,7 @@ What works today:
 - **Notifications**: programs can raise desktop notifications with OSC 9 and OSC 777.
 - **Desktop launch integration**: the `.deb` and Arch packages advertise `X-TerminalArgExec`, `X-TerminalArgDir` and `X-TerminalArgHold` for `xdg-terminal-exec`, and `Implements=org.freedesktop.Terminal1` with `DBusActivatable=true` plus the D-Bus activation service for Terminal Intent (`org.freedesktop.Terminal1.LaunchCommand`). The AppImage keeps its Exec desktop launch and the `X-TerminalArg*` keys, since an AppImage cannot install a host D-Bus activation service.
 - **Window material**: Mica behind the terminal, sidebar and title bar on composited Linux, with an opaque fallback where the compositor cannot blur. It is always on; there is no setting.
-- **Clipboard**: programs may write the clipboard (OSC 52); reading it is off until `clipboard_read = true`, so a program cannot copy out what you had copied elsewhere without a prompt.
+- **Clipboard**: programs may write the clipboard (OSC 52); reading it is off until `clipboard_read = true`, so a program cannot copy out what you had copied elsewhere without a prompt. Selections also copy to the Linux primary selection; `Shift+Insert` pastes it, and middle click does when the desktop's `gtk-enable-primary-paste` allows (a program capturing the mouse still receives the click).
 - **Cursor shape**: `cursor_style` picks the default cursor — `block`, `bar` (the text caret) or `underline` — and hot-switches live terminals without restarting them. Programs can still request their own shape at runtime.
 - **Window and sidebar size remembered** between runs: the main window restores its saved size, and new windows start at the live size of the previously active window (the saved size is used at startup and when no live frame is available yet); the sidebar width persists with the window frame. Position is not stored, because Wayland does not let an app place its own windows.
 
@@ -125,7 +125,7 @@ Missing glyphs fall back through fontconfig on their own: you only name the main
 
 In the source these bindings use NSGo's platform modifier `mod`: `Ctrl` on Linux and Windows, `Command` on Apple platforms. xTTY targets Linux today, so the table shows the actual Linux keys; a future macOS port keeps the same bindings with `Command`.
 
-`Ctrl+Shift+C` / `Ctrl+Shift+V` copy and paste, and the middle click pastes the primary selection, as terminals on Linux do.
+`Ctrl+Shift+C` / `Ctrl+Shift+V` copy and paste the regular clipboard. Selections also copy to the primary selection automatically: with the terminal focused, `Shift+Insert` always pastes it, and middle click does when the desktop's `gtk-enable-primary-paste` allows unless the running program has captured the mouse.
 
 ## Development
 

@@ -1443,6 +1443,9 @@ func (w *Workspace) collapsedTitlebar(cx *core.Scope) core.Node {
 // doing the tab switching, so each group's own tab bar is hidden.
 func (t *Tab) node(cx *core.Scope, w *Workspace, c config.Config) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
+		// The dock's panel holders are built once, so reading the desktop
+		// primary-paste preference here rebuilds the panels when it changes.
+		_ = cx.Env().PrimaryPaste()
 		split := t.count.Get() > 1
 		area := dock.Area{
 			Ref:            t.area,
@@ -1546,6 +1549,10 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 			Overflow: core.Hidden, Background: bg, Transition: fadeTransition(cx, paneFade)}
 	}
 	ref := t.refs[key]
+	middleClick := terminal.MiddleClickIgnore
+	if cx.Env().PrimaryPaste() {
+		middleClick = terminal.MiddleClickPasteFromSelection
+	}
 	termView := uiterminal.View{Terminal: ts.Term(), TestID: "terminal-" + key, AutoFocus: t.activePanel.Get() == key && w.active.Get() == t.key,
 		Ref: ref, LabelFunc: func() string { return w.tabTitle(t) },
 		// A click gives a pane the keyboard without always making it the
@@ -1553,6 +1560,12 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 		// so the others dim.
 		OnFocus:            func() { t.activePanel.Set(key) },
 		AllowClipboardRead: c.Terminal.ClipboardRead, AllowClipboardWrite: true,
+		// Selections copy to the primary selection where the platform has
+		// one; middle click follows the desktop preference, while
+		// Shift+Insert always pastes it.
+		CopyOnSelect:      terminal.CopyOnSelectPrimary,
+		MiddleClickAction: middleClick,
+		Keybinds:          []terminal.Keybind{{Key: "shift+insert", Action: terminal.PasteFromSelection}},
 		// The app's shortcuts pass the terminal's own bindings, so they
 		// still work while its input has the focus.
 		PassKeys: appPassKeys,

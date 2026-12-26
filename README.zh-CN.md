@@ -31,7 +31,7 @@
 - **通知**：程序可通过 OSC 9 与 OSC 777 发桌面通知。
 - **桌面启动集成**：`.deb` 与 Arch 包声明 `X-TerminalArgExec`、`X-TerminalArgDir` 与 `X-TerminalArgHold` 供 `xdg-terminal-exec` 使用，并声明 `Implements=org.freedesktop.Terminal1`、`DBusActivatable=true` 及 D-Bus 激活服务以支持 Terminal Intent（`org.freedesktop.Terminal1.LaunchCommand`）。AppImage 因为无法向宿主安装 D-Bus 激活服务，保留 Exec 启动和 `X-TerminalArg*` 键。
 - **窗口材质**：合成器可用的 Linux 上，终端、侧栏与标题栏背后透出 Mica 材质；合成器不支持模糊时回退为不透明。材质始终开启，没有配置项。
-- **剪贴板**：程序可写入剪贴板（OSC 52）；读取默认关闭，需 `clipboard_read = true`，以免程序读走你刚复制到别处的其他内容。
+- **剪贴板**：程序可写入剪贴板（OSC 52）；读取默认关闭，需 `clipboard_read = true`，以免程序读走你刚复制到别处的其他内容。选中文本也会写入 Linux 主选择区；`Shift+Insert` 可粘贴它，鼠标中键在桌面 `gtk-enable-primary-paste` 开启时也可粘贴（捕获鼠标的程序仍先收到该点击）。
 - **光标形状**：`cursor_style` 选择默认光标——块状、`bar`（竖线插入符）或下划线——改文件即对存活终端热切换，不重启程序。程序运行时仍可发出自己的光标形状序列。
 - **窗口与侧栏尺寸记忆**：重启后恢复窗口大小、最大化状态与侧栏宽度；新窗口以上一个激活窗口的实时大小打开（保存值用于启动恢复以及尚无实时 frame 时的回退），侧栏宽度随窗口记录持久化；位置不恢复，因为 Wayland 不允许应用自己摆放窗口。
 
@@ -123,7 +123,7 @@ theme = ""              # "" 保留 VS Code 两套；主题名；或 "light:名�
 
 源码里这些快捷键使用 NSGo 的平台修饰键 `mod`：Linux 和 Windows 上是 `Ctrl`，Apple 平台上是 `Command`。xTTY 目前只支持 Linux，所以上表按 Linux 实际按键写作 `Ctrl`；将来若移植到 macOS，同一组绑定会变成 `Command`。
 
-同 Linux 上其他终端一样：`Ctrl+Shift+C` / `Ctrl+Shift+V` 复制粘贴，鼠标中键粘贴主选择区。
+`Ctrl+Shift+C` / `Ctrl+Shift+V` 对普通剪贴板复制粘贴；选中的文本还会自动写入主选择区：终端有焦点时，`Shift+Insert` 始终粘贴它，鼠标中键在桌面 `gtk-enable-primary-paste` 开启且程序未捕获鼠标时粘贴它。
 
 ## 开发
 
