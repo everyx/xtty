@@ -64,6 +64,75 @@ func quietConfig() config.Config {
 	return cfg
 }
 
+// startScrollTest mounts the app with a quiet shell and instant scroll
+// reveals (ReduceMotion) for deterministic sidebar scroll tests.
+func startScrollTest(t *testing.T) (*nsgotest.App, *App) {
+	return start(t, quietConfig(), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, CanStartDrag: true, ReduceMotion: true}))
+}
+
+// startWithWindowsQuiet is startWithWindows with a quiet shell and instant
+// reveals for two-window scroll tests.
+func startWithWindowsQuiet(t *testing.T, cfg config.Config) (*nsgotest.App, *App) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	a := New(cfg)
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		a.SetAppScope(cx)
+		cx.SetMainView(a.Root)
+	}, nsgotest.Size(1000, 700), nsgotest.Environment(core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop, CanStartDrag: true, ReduceMotion: true}))
+	return app, a
+}
+
+// addTabsUntilOverflow adds tabs until the tab scroll view's content exceeds
+// its viewport by at least margin points.
+func addTabsUntilOverflow(t *testing.T, app *nsgotest.App, a *App, margin core.Points) {
+	t.Helper()
+	for range 80 {
+		sc := app.Find("id:tab-scroll")
+		if sc != nil && sc.Content.Height >= sc.Frame.Size.Height+margin {
+			return
+		}
+		a.ws.scope.Post(func() { a.addTab(a.ws, "") })
+		app.Settle()
+	}
+	t.Fatalf("tab list did not overflow by %v points", margin)
+}
+
+// addTargetTabsUntilOverflow fills ws's tab list on surface until it
+// overflows by margin points.
+func addTargetTabsUntilOverflow(t *testing.T, app *nsgotest.App, a *App, s *nsgotest.Surface, ws *Workspace, margin core.Points) {
+	t.Helper()
+	for range 80 {
+		sc := s.Find("id:tab-scroll")
+		if sc != nil && sc.Content.Height >= sc.Frame.Size.Height+margin {
+			return
+		}
+		ws.scope.Post(func() { a.addTab(ws, "") })
+		app.Settle()
+	}
+	t.Fatalf("target tab list did not overflow by %v points", margin)
+}
+
+// assertTabRowVisible checks key's row lies wholly inside the tab viewport.
+func assertTabRowVisible(t *testing.T, app *nsgotest.App, key string) {
+	t.Helper()
+	list := app.Find("id:tab-list").WindowFrame()
+	row := app.Find("id:tab-" + key).WindowFrame()
+	if row.Origin.Y < list.Origin.Y-0.5 || row.Origin.Y+row.Size.Height > list.Origin.Y+list.Size.Height+0.5 {
+		t.Fatalf("tab %s row %v is not wholly inside viewport %v", key, row, list)
+	}
+}
+
+// tabIndex returns key's index in tabs, or -1.
+func tabIndex(tabs []*Tab, key string) int {
+	for i, t := range tabs {
+		if t.key == key {
+			return i
+		}
+	}
+	return -1
+}
+
 // startWithWindows mounts the app as nsgo.Run does, with a Linux desktop
 // environment that opens real second windows for multi-window tests.
 func startWithWindows(t *testing.T, cfg config.Config) (*nsgotest.App, *App) {
@@ -872,6 +941,509 @@ func TestTabTitleFadeDuringDrag(t *testing.T) {
 	app.Settle()
 	assertNoDragState(t, a)
 	checkTitleFade(t, tabTitleView(t, app, "term-2"), false, true)
+}
+
+// TestTabListScrollsWhenOverflowing checks the middle tab list scrolls only
+// when tabs exceed its viewport, keeps the overlay indicator and configures
+// the shared 13pt dynamic edge fade.
+func TestTabListScrollsWhenOverflowing(t *testing.T) {
+	app, a := startScrollTest(t)
+	scroll := func() *nsgotest.View { return app.Find("id:tab-scroll") }
+	sc := scroll()
+	if sc.Kind != nsgotest.KindScroll {
+		t.Fatalf("inner tab view kind = %v, want scroll", sc.Kind)
+	}
+	if got := sc.Scroll.Behavior.FadingEdge; got != core.FadingEdgeBoth(13) {
+		t.Fatalf("tab scroll FadingEdge = %+v, want {13 13}", got)
+	}
+	if sc.Scroll.HideIndicator {
+		t.Fatal("tab scroll hides the NSGo indicator")
+	}
+	list := app.Find("id:tab-list").WindowFrame()
+	controls := app.Find("id:tab-bar-controls").WindowFrame()
+	footer := app.Find("id:tab-bar-footer").WindowFrame()
+	if diff(sc.Frame.Size.Height, list.Size.Height) > 1 {
+		t.Fatalf("scroll viewport height = %v, want tab-list %v", sc.Frame.Size.Height, list.Size.Height)
+	}
+	// Fitting content cannot scroll.
+	app.Wheel("id:tab-list", core.Point{Y: -120}, core.Modifiers{})
+	app.Settle()
+	if got := scroll().Offset.Y; got != 0 {
+		t.Fatalf("fitting tab list wheel offset = %v, want 0", got)
+	}
+
+	addTabsUntilOverflow(t, app, a, 160)
+	sc = scroll()
+	if sc.Content.Height <= sc.Frame.Size.Height {
+		t.Fatalf("overflow content height = %v, viewport = %v", sc.Content.Height, sc.Frame.Size.Height)
+	}
+	app.ScrollTo("id:tab-scroll", core.Point{Y: 0})
+	app.Settle()
+	firstKey := a.ws.tabs.Get()[0].key
+	firstBefore := app.Find("id:tab-" + firstKey).WindowFrame().Origin.Y
+	app.Wheel("id:tab-list", core.Point{Y: -100}, core.Modifiers{})
+	app.Settle()
+	off := scroll().Offset.Y
+	if off <= 0 {
+		t.Fatalf("overflowing tab list wheel offset = %v, want > 0", off)
+	}
+	firstAfter := app.Find("id:tab-" + firstKey).WindowFrame().Origin.Y
+	if d := diff(firstBefore-firstAfter, off); d > 1 {
+		t.Fatalf("row moved by %v, scroll offset by %v", firstBefore-firstAfter, off)
+	}
+	if got := app.Find("id:tab-bar-controls").WindowFrame(); got != controls {
+		t.Fatalf("controls moved during scroll: %v, want %v", got, controls)
+	}
+	if got := app.Find("id:tab-bar-footer").WindowFrame(); got != footer {
+		t.Fatalf("footer moved during scroll: %v, want %v", got, footer)
+	}
+	app.ScrollTo("id:tab-scroll", core.Point{Y: 0})
+	app.Settle()
+	if got := scroll().Offset.Y; got != 0 {
+		t.Fatalf("offset after ScrollTo(0) = %v, want 0", got)
+	}
+}
+
+// TestTabSelectionRevealsOffscreenTab checks selecting and newly inserting a
+// tab scrolls the viewport just enough to show it, and already visible tabs
+// do not move the list.
+func TestTabSelectionRevealsOffscreenTab(t *testing.T) {
+	app, a := startScrollTest(t)
+	addTabsUntilOverflow(t, app, a, 160)
+	tabs := a.ws.tabs.Get()
+	scroll := func() *nsgotest.View { return app.Find("id:tab-scroll") }
+
+	app.ScrollTo("id:tab-scroll", core.Point{Y: 0})
+	app.Settle()
+	last := tabs[len(tabs)-1]
+	a.ws.scope.Post(func() { a.ws.selectTab(last) })
+	app.Settle()
+	sc := scroll()
+	maxScroll := sc.Content.Height - sc.Frame.Size.Height
+	if d := diff(sc.Offset.Y, maxScroll); d > 1 {
+		t.Fatalf("offset selecting last tab = %v, want %v", sc.Offset.Y, maxScroll)
+	}
+	assertTabRowVisible(t, app, last.key)
+
+	first := tabs[0]
+	a.ws.scope.Post(func() { a.ws.selectTab(first) })
+	app.Settle()
+	if got := scroll().Offset.Y; got != 0 {
+		t.Fatalf("offset selecting first tab = %v, want 0", got)
+	}
+	assertTabRowVisible(t, app, first.key)
+
+	// A visible tab's activation leaves the offset alone.
+	app.ScrollTo("id:tab-scroll", core.Point{Y: 40})
+	app.Settle()
+	second := tabs[1]
+	a.ws.scope.Post(func() { a.ws.selectTab(second) })
+	app.Settle()
+	if got := scroll().Offset.Y; got != 40 {
+		t.Fatalf("offset selecting visible tab = %v, want 40", got)
+	}
+
+	// Inserting after the active first tab while scrolled far down reveals
+	// the new row (now the active tab) instead of staying at the bottom.
+	app.ScrollTo("id:tab-scroll", core.Point{Y: 0})
+	app.Settle()
+	a.ws.scope.Post(func() { a.ws.selectTab(first) })
+	app.Settle()
+	app.ScrollTo("id:tab-scroll", core.Point{Y: maxScroll})
+	app.Settle()
+	a.ws.scope.Post(func() { a.newTabAfterActive(a.ws) })
+	app.Settle()
+	inserted := a.ws.activeTab()
+	if inserted == nil || inserted == first {
+		t.Fatal("no new active tab after newTabAfterActive")
+	}
+	if idx := tabIndex(a.ws.tabs.Get(), inserted.key); idx != 1 {
+		t.Fatalf("new tab index = %d, want 1 after the active first tab", idx)
+	}
+	assertTabRowVisible(t, app, inserted.key)
+}
+
+// TestTabListGeometryWithoutBuiltRows pins the fixed-pitch geometry helpers
+// used for lazy/unbuilt rows and verifies reveal works with an empty
+// tabBounds map.
+func TestTabListGeometryWithoutBuiltRows(t *testing.T) {
+	if got := tabContentHeight(0); got != 0 {
+		t.Fatalf("tabContentHeight(0) = %v, want 0", got)
+	}
+	if got := tabContentHeight(3); got != 116 {
+		t.Fatalf("tabContentHeight(3) = %v, want 116", got)
+	}
+	for _, tc := range []struct {
+		y    core.Points
+		want int
+	}{{-5, 0}, {18, 0}, {18.1, 1}, {58.1, 2}, {1000, 3}} {
+		if got := tabSlotAtContentY(tc.y, 3); got != tc.want {
+			t.Errorf("tabSlotAtContentY(%v, 3) = %d, want %d", tc.y, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		slot, count int
+		want        core.Points
+	}{{0, 3, 0}, {1, 3, 37}, {3, 3, 117}, {9, 3, 117}, {0, 0, 0}} {
+		if got := tabSlotTop(tc.slot, tc.count); got != tc.want {
+			t.Errorf("tabSlotTop(%d, %d) = %v, want %v", tc.slot, tc.count, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		index, count     int
+		offset, viewport core.Points
+		want             core.Points
+	}{
+		{0, 10, 100, 200, 0},
+		{9, 10, 0, 200, 196},
+		{1, 10, 100, 200, 40},
+		{2, 10, 84, 200, 80},
+		{2, 10, 0, 20, 96},
+		{5, 10, 0, 500, 0},
+	} {
+		if got := tabRevealOffset(tc.index, tc.count, tc.offset, tc.viewport); diff(got, tc.want) > 0.5 {
+			t.Errorf("tabRevealOffset(%d,%d,%v,%v) = %v, want %v", tc.index, tc.count, tc.offset, tc.viewport, got, tc.want)
+		}
+	}
+
+	app, a := startScrollTest(t)
+	addTabsUntilOverflow(t, app, a, 160)
+	tabs := a.ws.tabs.Get()
+	app.ScrollTo("id:tab-scroll", core.Point{Y: 0})
+	app.Settle()
+	last := tabs[len(tabs)-1]
+	a.ws.scope.Post(func() {
+		clear(a.ws.tabBounds)
+		a.ws.selectTab(last)
+	})
+	app.Settle()
+	if got := app.Find("id:tab-scroll").Offset.Y; got <= 0 {
+		t.Fatalf("reveal with empty tabBounds offset = %v, want > 0", got)
+	}
+	assertTabRowVisible(t, app, last.key)
+	// Slot lookup does not depend on tabBounds.
+	if got := a.ws.slotAtContentY(core.Points(3*tabPitch) + tabRowHeight/2); got != 3 {
+		t.Fatalf("slotAtContentY with empty tabBounds = %d, want 3", got)
+	}
+}
+
+// TestTabDragAccountsForScrollOffset checks source reorder, source
+// indicator geometry and a cross-window drop on scrolled lists all use
+// content coordinates (viewport Y + scroll offset).
+func TestTabDragAccountsForScrollOffset(t *testing.T) {
+	app, a := startScrollTest(t)
+	addTabsUntilOverflow(t, app, a, 160)
+	tabs := a.ws.tabs.Get()
+	const off core.Points = 80
+	app.ScrollTo("id:tab-scroll", core.Point{Y: off})
+	app.Settle()
+	listFrame := app.Find("id:tab-list").WindowFrame()
+
+	dragTab := tabs[3]
+	nextTab := tabs[6] // becomes dragOthers[5] after dragTab leaves at index 3
+	app.MouseDownAt("id:tab-"+dragTab.key, core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-"+dragTab.key, core.Point{X: 30, Y: 18})
+	d := app.ValueDrag()
+	if d == nil {
+		t.Fatal("dragging tab did not start a value drag")
+	}
+	// Content Y 240 = viewport Y 160 after offset 80: below F (index 5)
+	// centre 218 and above G (index 6, nextTab) centre 258.
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 240 - off})
+	app.Settle()
+	if got := a.ws.dragSlot.Get(); got != 5 {
+		t.Fatalf("drag slot = %d, want 5", got)
+	}
+	ind := app.Find("id:tab-drag-indicator")
+	if ind == nil {
+		t.Fatal("source drag indicator is missing")
+	}
+	wantIndY := app.Find("id:tab-"+nextTab.key).WindowFrame().Origin.Y - 3
+	if got := ind.WindowFrame().Origin.Y; diff(got, wantIndY) > 1 {
+		t.Fatalf("source indicator Y = %v, want sibling row top - 3 = %v", got, wantIndY)
+	}
+	if got := ind.WindowFrame().Origin.Y - listFrame.Origin.Y; diff(got, wantIndY-listFrame.Origin.Y) > 1 {
+		t.Fatalf("source indicator viewport Y = %v, want %v", got, wantIndY-listFrame.Origin.Y)
+	}
+	res := d.DropAt(nil, "id:tab-list", core.Point{X: 20, Y: 240 - off})
+	app.Settle()
+	if res != (desktop.DragResult{Operation: desktop.DragMoved, Reason: desktop.DragEndCompleted}) {
+		t.Fatalf("source drop result = %+v, want moved/completed", res)
+	}
+	got := tabOrder(app)
+	want := make([]string, 0, len(tabs))
+	for i, tab := range tabs {
+		if i == 3 {
+			continue
+		}
+		if i == 6 {
+			want = append(want, dragTab.key)
+		}
+		want = append(want, tab.key)
+	}
+	if !equalStrings(got, want) {
+		t.Fatalf("order after scrolled drop = %v, want %v", got, want)
+	}
+	assertNoDragState(t, a)
+
+	t.Run("cross-window scrolled target", func(t *testing.T) {
+		app, a := startWithWindowsQuiet(t, quietConfig())
+		a.ws.scope.Post(func() { a.addTab(a.ws, "") })
+		app.Settle()
+		app.Post(func() { a.newWindow() })
+		app.Settle()
+		ws2 := a.workspaces[1]
+		target := app.Surface("index:1")
+		addTargetTabsUntilOverflow(t, app, a, target, ws2, 160)
+		const targetOff core.Points = 100
+		target.ScrollTo("id:tab-scroll", core.Point{Y: targetOff})
+		app.Settle()
+		if got := target.Find("id:tab-scroll").Offset.Y; got != targetOff {
+			t.Fatalf("target offset = %v, want %v", got, targetOff)
+		}
+		src := a.ws.tabs.Get()[0]
+		app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+		app.HoverAt("id:tab-term-2", core.Point{X: 20, Y: 18})
+		d := app.ValueDrag()
+		if d == nil {
+			t.Fatal("source drag did not start")
+		}
+		dropY := core.Points(45)
+		contentY := dropY + targetOff
+		wantSlot := tabSlotAtContentY(contentY, len(ws2.tabs.Get()))
+		d.MoveToPoint(target, "id:tab-list", core.Point{X: 20, Y: dropY})
+		app.Settle()
+		if got := ws2.dragInSlot.Get(); got != wantSlot {
+			t.Fatalf("target slot = %d, want %d (contentY %v)", got, wantSlot, contentY)
+		}
+		ghost := ws2.dragGhost.Get()
+		if ghost == nil || ghost.pos != (core.Point{X: 20, Y: dropY}) {
+			t.Fatalf("target ghost = %+v, want viewport pointer %v", ghost, core.Point{X: 20, Y: dropY})
+		}
+		listFrame := target.Find("id:tab-list").WindowFrame()
+		ind := target.Find("id:tab-drag-in-indicator")
+		if ind == nil {
+			t.Fatal("target drag indicator is missing")
+		}
+		wantTop := min(max(tabSlotTop(wantSlot, len(ws2.tabs.Get()))-targetOff, 0), listFrame.Size.Height-2)
+		if got := ind.WindowFrame().Origin.Y - listFrame.Origin.Y; diff(got, wantTop) > 1 {
+			t.Fatalf("target indicator viewport Y = %v, want %v", got, wantTop)
+		}
+		res := d.DropAt(target, "id:tab-list", core.Point{X: 20, Y: dropY})
+		app.Settle()
+		if res != (desktop.DragResult{Operation: desktop.DragMoved, Reason: desktop.DragEndCompleted}) {
+			t.Fatalf("target drop result = %+v, want moved/completed", res)
+		}
+		if got := workspaceOfTab(a, src); got != ws2 {
+			t.Fatal("dragged tab did not land in target window")
+		}
+		if got := tabIndex(ws2.tabs.Get(), src.key); got != wantSlot {
+			t.Fatalf("moved tab index = %d, want %d", got, wantSlot)
+		}
+		if ws2.dragGhost.Get() != nil || ws2.dragInSlot.Get() != -1 {
+			t.Fatalf("target hover survived drop: ghost=%v slot=%d", ws2.dragGhost.Get(), ws2.dragInSlot.Get())
+		}
+		assertNoDragState(t, a)
+	})
+}
+
+// TestTabDragAutoScrollsAtEdges checks edge auto-scroll in both the source
+// and a cross-window target, one timer per tick, stopping in the middle and
+// at content ends, and cleanup on cancel.
+func TestTabDragAutoScrollsAtEdges(t *testing.T) {
+	app, a := startScrollTest(t)
+	addTabsUntilOverflow(t, app, a, 160)
+	scroll := func() *nsgotest.View { return app.Find("id:tab-scroll") }
+	app.ScrollTo("id:tab-scroll", core.Point{Y: 0})
+	app.Settle()
+	listFrame := app.Find("id:tab-list").WindowFrame()
+	listH := listFrame.Size.Height
+
+	app.MouseDownAt("id:tab-term-2", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+	app.HoverAt("id:tab-term-2", core.Point{X: 30, Y: 18})
+	d := app.ValueDrag()
+	if d == nil {
+		t.Fatal("dragging tab did not start a value drag")
+	}
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: listH / 2})
+	app.Settle()
+	if got := scroll().Offset.Y; got != 0 {
+		t.Fatalf("offset before edge = %v, want 0", got)
+	}
+
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: listH - 2})
+	app.Advance(tabDragScrollTick)
+	firstTick := scroll().Offset.Y
+	if firstTick <= 0 {
+		t.Fatalf("bottom edge first tick offset = %v, want > 0", firstTick)
+	}
+	if firstTick > tabDragScrollMax+0.5 {
+		t.Fatalf("first tick moved %v, want <= %v (one timer)", firstTick, tabDragScrollMax)
+	}
+	app.Advance(tabDragScrollTick * 3)
+	afterTicks := scroll().Offset.Y
+	if afterTicks <= firstTick {
+		t.Fatalf("offset after more bottom ticks = %v, want > %v", afterTicks, firstTick)
+	}
+	row := app.Find("id:tab-term-2").WindowFrame()
+	wantRowY := listFrame.Origin.Y + listH - 2 - 18
+	if diff(row.Origin.Y, wantRowY) > 2 {
+		t.Fatalf("dragged row viewport top = %v, want pointer-following %v", row.Origin.Y, wantRowY)
+	}
+
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: listH / 2})
+	app.Settle()
+	mid := scroll().Offset.Y
+	app.Advance(tabDragScrollTick * 3)
+	if got := scroll().Offset.Y; diff(got, mid) > 0.5 {
+		t.Fatalf("offset moved in middle zone: %v -> %v", mid, got)
+	}
+	if a.ws.dragScrollStop != nil {
+		t.Fatal("auto-scroll timer stayed armed in middle zone")
+	}
+
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: 2})
+	app.Advance(tabDragScrollTick)
+	topTick := scroll().Offset.Y
+	if topTick >= mid {
+		t.Fatalf("top edge offset = %v, want < %v", topTick, mid)
+	}
+	if mid-topTick > tabDragScrollMax+0.5 {
+		t.Fatalf("top tick moved %v, want <= %v", mid-topTick, tabDragScrollMax)
+	}
+
+	// At the bottom content edge the timer stops until the pointer moves.
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: listH / 2})
+	app.Settle()
+	maxScroll := scroll().Content.Height - scroll().Frame.Size.Height
+	app.ScrollTo("id:tab-scroll", core.Point{Y: maxScroll})
+	app.Settle()
+	d.MoveToPoint(nil, "id:tab-list", core.Point{X: 20, Y: listH - 2})
+	app.Advance(tabDragScrollTick)
+	if got := scroll().Offset.Y; diff(got, maxScroll) > 0.5 {
+		t.Fatalf("offset at content end = %v, want %v", got, maxScroll)
+	}
+	if a.ws.dragScrollStop != nil {
+		t.Fatal("auto-scroll timer re-armed at content end")
+	}
+	d.Cancel()
+	app.Settle()
+	assertNoDragState(t, a)
+	if a.ws.dragHover || a.ws.dragScrollStop != nil {
+		t.Fatalf("drag scroll state survived cancel: hover=%v timer=%v", a.ws.dragHover, a.ws.dragScrollStop != nil)
+	}
+	atCancel := scroll().Offset.Y
+	app.Advance(tabDragScrollTick * 3)
+	if got := scroll().Offset.Y; diff(got, atCancel) > 0.5 {
+		t.Fatalf("offset changed after cancel: %v -> %v", atCancel, got)
+	}
+
+	t.Run("cross-window target", func(t *testing.T) {
+		app, a := startWithWindowsQuiet(t, quietConfig())
+		a.ws.scope.Post(func() { a.addTab(a.ws, "") })
+		app.Settle()
+		app.Post(func() { a.newWindow() })
+		app.Settle()
+		ws2 := a.workspaces[1]
+		target := app.Surface("index:1")
+		addTargetTabsUntilOverflow(t, app, a, target, ws2, 160)
+		target.ScrollTo("id:tab-scroll", core.Point{Y: 0})
+		app.Settle()
+		app.MouseDownAt("id:tab-term-1", core.Point{X: 20, Y: 18}, core.MouseButtonLeft)
+		app.HoverAt("id:tab-term-2", core.Point{X: 20, Y: 18})
+		d := app.ValueDrag()
+		if d == nil {
+			t.Fatal("source drag did not start")
+		}
+		listH := target.Find("id:tab-list").WindowFrame().Size.Height
+		d.MoveToPoint(target, "id:tab-list", core.Point{X: 20, Y: listH / 2})
+		app.Settle()
+		d.MoveToPoint(target, "id:tab-list", core.Point{X: 20, Y: listH - 2})
+		app.Advance(tabDragScrollTick)
+		firstTick := target.Find("id:tab-scroll").Offset.Y
+		if firstTick <= 0 || firstTick > tabDragScrollMax+0.5 {
+			t.Fatalf("target first tick offset = %v, want (0, %v]", firstTick, tabDragScrollMax)
+		}
+		d.MoveToPoint(target, "id:tab-list", core.Point{X: 20, Y: listH / 2})
+		app.Settle()
+		mid := target.Find("id:tab-scroll").Offset.Y
+		app.Advance(tabDragScrollTick * 2)
+		if got := target.Find("id:tab-scroll").Offset.Y; diff(got, mid) > 0.5 {
+			t.Fatalf("target offset moved in middle zone: %v -> %v", mid, got)
+		}
+		d.Cancel()
+		app.Settle()
+		if ws2.dragHover || ws2.dragScrollStop != nil || ws2.dragGhost.Get() != nil || ws2.dragInSlot.Get() != -1 {
+			t.Fatal("target drag scroll state survived cancel")
+		}
+		assertNoDragState(t, a)
+	})
+}
+
+// TestTabBarBlankAreaWindowDrag checks the content view covers the whole tab
+// viewport with WindowDragOn, so NSGo's WindowDrag walk hits it before the
+// press-taking Scroll and blank room still moves the window.
+func TestTabBarBlankAreaWindowDrag(t *testing.T) {
+	app, a := startScrollTest(t)
+	assertCovered := func() {
+		t.Helper()
+		list := app.Find("id:tab-list").WindowFrame()
+		content := app.Find("id:tab-list-content").WindowFrame()
+		if content.Origin.X > list.Origin.X+0.5 || content.Origin.X+content.Size.Width < list.Origin.X+list.Size.Width-0.5 ||
+			content.Origin.Y > list.Origin.Y+0.5 || content.Origin.Y+content.Size.Height < list.Origin.Y+list.Size.Height-0.5 {
+			t.Fatalf("tab content %v does not cover tab viewport %v", content, list)
+		}
+	}
+	assertCovered()
+	if got := app.Find("id:tab-list").Props.WindowDrag; got != core.WindowDragOn {
+		t.Fatalf("tab-list WindowDrag = %v, want On", got)
+	}
+	if got := app.Find("id:tab-list-content").Props.WindowDrag; got != core.WindowDragOn {
+		t.Fatalf("tab-list-content WindowDrag = %v, want On", got)
+	}
+	for _, row := range tabItems(app) {
+		if row.Props.WindowDrag != core.WindowDragOff {
+			t.Fatalf("row %s WindowDrag = %v, want Off", row.Props.TestID, row.Props.WindowDrag)
+		}
+	}
+	listH := app.Find("id:tab-list").WindowFrame().Size.Height
+	blank := core.Point{X: 20, Y: listH - 20}
+	app.MouseDownAt("id:tab-list-content", blank, core.MouseButtonLeft)
+	app.HoverAt("id:tab-list-content", core.Point{X: 20, Y: blank.Y - 4})
+	app.Settle()
+	if a.ws.dragTab != nil || a.ws.dragActive {
+		t.Fatal("pressing blank tab list room started a tab drag")
+	}
+	app.MouseUpAt("id:tab-list-content", core.Point{X: 20, Y: blank.Y - 4}, core.MouseButtonLeft)
+	app.Settle()
+
+	addTabsUntilOverflow(t, app, a, 160)
+	assertCovered()
+	for _, row := range tabItems(app) {
+		if row.Props.WindowDrag != core.WindowDragOff {
+			t.Fatalf("overflow row %s WindowDrag = %v, want Off", row.Props.TestID, row.Props.WindowDrag)
+		}
+	}
+}
+
+// TestStaleScrollReportIgnored checks a stale offset report cannot regress
+// tabScrollY while an app-requested scroll is in flight.
+func TestStaleScrollReportIgnored(t *testing.T) {
+	app, a := startScrollTest(t)
+	w := a.ws
+	w.scope.Post(func() {
+		w.tabScrollY.Set(42)
+		w.tabScrollChanged(core.ScrollEvent{Offset: core.Point{Y: 7}, Stale: true})
+	})
+	app.Settle()
+	if got := w.tabScrollY.Get(); got != 42 {
+		t.Fatalf("tabScrollY after stale report = %v, want 42", got)
+	}
+	w.scope.Post(func() { w.tabScrollChanged(core.ScrollEvent{Offset: core.Point{Y: 9}}) })
+	app.Settle()
+	if got := w.tabScrollY.Get(); got != 9 {
+		t.Fatalf("tabScrollY after fresh report = %v, want 9", got)
+	}
 }
 
 // TestSizeHUDShowsGridSize checks the resize pill names the active
