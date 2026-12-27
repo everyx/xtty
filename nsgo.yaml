@@ -1,6 +1,6 @@
 name: xtty
 id: io.github.everyx.xtty
-version: 0.3.0 # x-release-please-version
+version: 0.4.0 # x-release-please-version
 copyright: © 2026 everyx
 linux:
   packages: [deb, arch]
