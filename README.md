@@ -6,6 +6,8 @@ English | [简体中文](README.zh-CN.md)
 
 > **Status: early work in progress.** This is a personal terminal project: features and settings are still in flux.
 
+![xTTY screenshot](assets/screenshot.jpg)
+
 ## Background and goals
 
 Every terminal I tried was missing one of the pieces I need:
