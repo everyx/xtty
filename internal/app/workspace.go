@@ -1473,12 +1473,26 @@ func (t *Tab) node(cx *core.Scope, w *Workspace, c config.Config) core.Node {
 			// them per split, so it takes no room and shows nothing.
 			TabBarStyleFunc: func() core.Style { return core.Style{Display: core.DisplayNone} },
 			// The panes are cards on one background: the gap between them is
-			// the divider, so the handle itself draws nothing.
-			HandleStyleFunc: func() core.Style {
+			// the divider, so at rest the handle's 1pt line draws nothing
+			// and only the pointer's state lights it. The dock owns the
+			// line's width and reports each handle's own state, so
+			// dragging stays lit after the pointer leaves the 3pt band
+			// and never lights a sibling; only the fill changes, never
+			// the thickness. The transition rides every state, so
+			// leaving a state animates too, and it is zero under reduced
+			// motion.
+			HandleStyleOf: func(h dock.Handle) core.Style {
 				if !split {
 					return core.Style{}
 				}
-				return core.Style{Background: core.Transparent}
+				bg := core.Transparent
+				switch h.State {
+				case base.HandleHovered:
+					bg = tint(cx.Palette().Accent, 0.55)
+				case base.HandlePressed, base.HandleDragging:
+					bg = tint(cx.Palette().Accent, 1)
+				}
+				return core.Style{Background: bg, Transition: design.AppStateTransition(cx)}
 			},
 			// The card's fill and rim, only once there is a split: a single pane
 			// fills the window.
