@@ -18,6 +18,7 @@ import (
 	uiterminal "github.com/nsgo-dev/nsgo/ui/terminal"
 
 	"xtty/internal/config"
+	"xtty/internal/design"
 	"xtty/internal/i18n"
 	xtterm "xtty/internal/terminal"
 )
@@ -526,7 +527,7 @@ func (a *App) newWorkspaceWithTabs(cx *core.Scope, c config.Config, opts []xtter
 				return
 			}
 			w.barMode.Set(nextMode)
-			w.stopBar = cx.Animate(sidebarSlide, core.EaseInOut, func(p float64) {
+			w.stopBar = cx.Animate(sidebarSlide, design.EaseMove, func(p float64) {
 				w.reveal.Set(from + (to-from)*core.Points(p))
 				if p == 1 {
 					w.barMode.Set(sidebarRest)
@@ -572,7 +573,7 @@ func (a *App) newWorkspaceWithTabs(cx *core.Scope, c config.Config, opts []xtter
 				w.topReveal.Set(target)
 				return
 			}
-			w.stopTop = cx.Animate(topBarSlide, core.EaseOut, func(p float64) {
+			w.stopTop = cx.Animate(topBarSlide, design.EaseEnter, func(p float64) {
 				w.topReveal.Set(from + (target-from)*float32(p))
 			})
 		})
@@ -583,9 +584,9 @@ func (a *App) newWorkspaceWithTabs(cx *core.Scope, c config.Config, opts []xtter
 	cx.Effect(func() {
 		open := w.searchOpen.Get()
 		from := core.Untracked(cx, w.searchReveal.Get)
-		target, dur, easing := float32(0), searchHide, core.EaseIn
+		target, dur, easing := float32(0), searchHide, design.EaseExit
 		if open {
-			target, dur, easing = 1, searchShow, core.EaseOut
+			target, dur, easing = 1, searchShow, design.EaseEnter
 		}
 		if from == target {
 			return
@@ -798,7 +799,7 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 				s := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0),
 					MinWidth: core.Pt(0), MinHeight: core.Pt(0)}
 				if t.count.Get() > 1 {
-					s.Padding = core.All(8)
+					s.Padding = core.All(design.Space8)
 				}
 				if w.active.Get() != t.key {
 					s.PointerEvents = core.PointerEventsNone
@@ -871,12 +872,12 @@ func (w *Workspace) sizeHUD(cx *core.Scope) core.Node {
 	},
 		Children: []core.Node{core.View{
 			StyleFunc: func() core.Style {
-				return ui.FinOf(cx).Glass().Over(core.Style{Height: core.Pt(30), Padding: core.Symmetric(0, 12),
-					CornerRadius: 15, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+				return ui.FinOf(cx).Glass().Over(core.Style{Height: core.Pt(30), Padding: core.Symmetric(0, design.Space12),
+					CornerRadius: design.RadiusPill, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
 					BorderWidth: 0, Background: ui.Alpha(chromeSurface(cx, 0.06), 0.92)})
 			},
 			Children: []core.Node{core.Text{ContentFunc: w.hudText.Get, TestID: "size-hud",
-				Style:     core.Style{FontSize: 13, FontWeight: core.FontWeightSemibold, FontFamily: ui.Mono, FontVariant: core.FontTabularNums},
+				Style:     design.TypeHUD,
 				StyleFunc: func() core.Style { return core.Style{Color: colors.Text} }}},
 		}}}
 }
@@ -1284,11 +1285,11 @@ func (w *Workspace) flashHUD(text string, dwell time.Duration) {
 			stop()
 		}
 		w.hudStops = w.hudStops[:0]
-		w.setHUDAlpha(1, hudFadeIn, core.EaseOut)
+		w.setHUDAlpha(1, hudFadeIn, design.EaseEnter)
 		w.hudStops = append(w.hudStops,
 			w.scope.AfterFunc(dwell, func() {
 				if w.hudGen == gen {
-					w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
+					w.setHUDAlpha(0, hudFadeOut, design.EaseExit)
 				}
 			}),
 			w.scope.AfterFunc(dwell+hudFadeOut+20*time.Millisecond, func() {
@@ -1321,7 +1322,7 @@ func (w *Workspace) onDividerDrag(d dock.DividerDrag) {
 				w.hudText.Set(text)
 			} else if d.Phase == core.GestureCancelled {
 				w.hudText.Set("")
-				w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
+				w.setHUDAlpha(0, hudFadeOut, design.EaseExit)
 				return
 			}
 			w.hudGen++
@@ -1332,7 +1333,7 @@ func (w *Workspace) onDividerDrag(d dock.DividerDrag) {
 			w.hudStops = append(w.hudStops[:0],
 				w.scope.AfterFunc(hudLinger, func() {
 					if w.hudGen == gen {
-						w.setHUDAlpha(0, hudFadeOut, core.EaseIn)
+						w.setHUDAlpha(0, hudFadeOut, design.EaseExit)
 					}
 				}),
 				w.scope.AfterFunc(hudLinger+hudFadeOut+20*time.Millisecond, func() {
@@ -1356,7 +1357,7 @@ func (w *Workspace) onDividerDrag(d dock.DividerDrag) {
 		w.hudStops = w.hudStops[:0]
 		w.hudText.Set(text)
 		if w.hudAlpha.Get() < 1 {
-			w.setHUDAlpha(1, hudFadeIn, core.EaseOut)
+			w.setHUDAlpha(1, hudFadeIn, design.EaseEnter)
 		}
 	})
 }
@@ -1422,7 +1423,7 @@ func (w *Workspace) collapsedTitlebar(cx *core.Scope) core.Node {
 			ZIndex: 60}}
 	bar := core.Show{When: func() bool { return w.topReveal.Get() > 0 }, Then: func(cx *core.Scope) core.Node {
 		name := core.Text{ContentFunc: w.windowTitle, MaxLines: 1, TestID: "window-title",
-			Style:     core.Style{FlexGrow: 1, AlignSelf: core.AlignCenter, FontSize: 13, FontWeight: core.FontWeightMedium, TextAlign: core.TextAlignCenter},
+			Style:     design.TypeTabTitle.Merge(core.Style{FlexGrow: 1, AlignSelf: core.AlignCenter, TextAlign: core.TextAlignCenter}),
 			StyleFunc: func() core.Style { return core.Style{Color: mutedInk(cx)} }}
 		return core.View{TestID: "titlebar", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
 			// Swallow presses here: without them the folded bar is transparent
@@ -1439,7 +1440,7 @@ func (w *Workspace) collapsedTitlebar(cx *core.Scope) core.Node {
 				// blurred by the finish over it.
 				return ui.FinOf(cx).Glass().Over(core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0),
 					Height: core.Pt(collapsedTitleBarHeight), ZIndex: 70, Direction: core.Row, AlignItems: core.AlignCenter,
-					Padding: core.Edges{Left: 6 + desktop.TitleBar(cx).Left, Right: 8},
+					Padding: core.Edges{Left: design.Space6 + desktop.TitleBar(cx).Left, Right: design.Space8},
 					Opacity: core.Alpha(w.topReveal.Get()), BorderWidth: 0,
 					Background: ui.Alpha(chromeSurface(cx, 0.06), 0.92)})
 			},
@@ -1546,7 +1547,7 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 		}
 		if !split {
 			return core.Style{FlexGrow: 1, Overflow: core.Hidden, Background: bg,
-				Opacity: core.Alpha(fade.Get()), Transition: fadeTransition(cx, paneFade)}
+				Opacity: core.Alpha(fade.Get()), Transition: design.AppFade(cx, paneFade)}
 		}
 		o := float32(dim)
 		if t.activePanel.Get() == key && w.active.Get() == t.key {
@@ -1555,8 +1556,8 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 		o *= fade.Get()
 		// No rim: the dimming alone marks the unfocused panes, and the
 		// margin gap sets the cards apart.
-		return core.Style{FlexGrow: 1, Opacity: core.Alpha(o), Margin: core.All(splitCardMargin), CornerRadius: 8,
-			Overflow: core.Hidden, Background: bg, Transition: fadeTransition(cx, paneFade)}
+		return core.Style{FlexGrow: 1, Opacity: core.Alpha(o), Margin: core.All(splitCardMargin), CornerRadius: design.RadiusControl,
+			Overflow: core.Hidden, Background: bg, Transition: design.AppFade(cx, paneFade)}
 	}
 	ref := t.refs[key]
 	middleClick := terminal.MiddleClickIgnore
@@ -1603,7 +1604,7 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 	// The four split buttons sit edge to edge, like the tab bar's own:
 	// with 32pt buttons any gap reads as a hole between the glyphs.
 	splitRow := core.View{Style: core.Style{Direction: core.Row,
-		JustifyContent: core.JustifyStart, Padding: core.Symmetric(2, 4)}, Children: []core.Node{
+		JustifyContent: core.JustifyStart, Padding: core.Symmetric(design.Space2, design.Space4)}, Children: []core.Node{
 		splitButton("left", core.PlaceLeft, i18n.SplitLeft, lucide.PanelLeft),
 		splitButton("up", core.PlaceTop, i18n.SplitUp, lucide.PanelTop),
 		splitButton("down", core.PlaceBottom, i18n.SplitDown, lucide.PanelBottom),
@@ -1619,8 +1620,8 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 			}
 		},
 		PopupStyleFunc: func() core.Style {
-			return ui.FinOf(cx).Menu().Over(core.Style{Padding: core.All(4),
-				CornerRadius: ui.RadiusControl + 2, BorderWidth: 1, Color: ui.ColorsOf(cx).Text()})
+			return ui.FinOf(cx).Menu().Over(core.Style{Padding: core.All(design.Space4),
+				CornerRadius: design.RadiusOverlay, BorderWidth: 1, Color: ui.ColorsOf(cx).Text()})
 		},
 		Children: []core.Node{
 			splitRow,
@@ -1664,23 +1665,23 @@ func (w *Workspace) errorPanel(cx *core.Scope, key, msg string) core.Node {
 	}
 	button := func(id, label string, fn func()) core.Node {
 		return base.Button{TestID: id + "-" + key, Label: label, OnPress: func(core.PressEvent) { fn() },
-			Style: core.Style{MinHeight: core.Pt(30), Padding: core.Symmetric(5, 12), CornerRadius: 6,
+			Style: core.Style{MinHeight: core.Pt(30), Padding: core.Symmetric(5, design.Space12), CornerRadius: 6,
 				AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: colors.SurfacePressed,
 				Hover: &core.Style{Background: colors.SurfaceHover}},
-			Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: 13}, StyleFunc: func() core.Style {
+			Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: ui.TypeBody.FontSize}, StyleFunc: func() core.Style {
 				return core.Style{Color: colors.Text}
 			}}}}
 	}
 	return core.View{TestID: "terminal-error-" + key, StyleFunc: func() core.Style {
 		return core.Style{FlexGrow: 1, Direction: core.Column, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
-			Opacity: core.Alpha(fade.Get()), Transition: fadeTransition(cx, panelFade),
-			Gap: 12, Padding: core.All(24), Background: colors.Background}
+			Opacity: core.Alpha(fade.Get()), Transition: design.AppFade(cx, panelFade),
+			Gap: design.Space12, Padding: core.All(design.Space24), Background: colors.Background}
 	}, Children: []core.Node{
-		core.Text{Content: i18n.T(cx, i18n.StartupFailed), Style: core.Style{FontSize: 15, FontWeight: core.FontWeightMedium},
+		core.Text{Content: i18n.T(cx, i18n.StartupFailed), Style: design.TypeErrorTitle,
 			StyleFunc: func() core.Style { return core.Style{Color: colors.Text} }},
-		core.Text{Content: msg, MaxLines: 8, Style: core.Style{FontSize: 13, MaxWidth: core.Pt(560)},
+		core.Text{Content: msg, MaxLines: 8, Style: core.Style{FontSize: ui.TypeBody.FontSize, MaxWidth: core.Pt(560)},
 			StyleFunc: func() core.Style { return core.Style{Color: mutedInk(cx)} }},
-		core.View{Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter}, Children: []core.Node{
+		core.View{Style: core.Style{Direction: core.Row, Gap: design.Space8, AlignItems: core.AlignCenter}, Children: []core.Node{
 			button("restart-terminal", i18n.T(cx, i18n.Restart), func() { w.app.restartPanel(key) }),
 		}},
 	}}
@@ -1704,12 +1705,11 @@ var appPassKeys = []string{
 const (
 	// tabBarWidth is the sidebar's default width; dragged between
 	// tabBarMinWidth and tabBarMaxWidth, double-clicked back to this.
-	tabRowHeight     = 36
-	tabListGap       = 4
-	tabPitch         = tabRowHeight + tabListGap
-	tabTitleFontSize = 13
-	// tabFadeSpan is 1em at the tab title for its horizontal overflow mask.
-	tabFadeSpan = tabTitleFontSize
+	tabRowHeight = design.TabRowHeight
+	// tabListGap is part of the tab pitch, a layout metric of the tab
+	// list rather than generic chrome spacing.
+	tabListGap = 4
+	tabPitch   = tabRowHeight + tabListGap
 	// tabScrollFade spans two thirds of a tab row, past the title's centre,
 	// so the list's vertical edge fade reads clearly while leaving the
 	// inner third opaque.
@@ -1731,28 +1731,28 @@ const (
 	splitWrapperShift = dockSplitInset - tabBarPadding + splitCardMargin
 )
 
-// sidebarSlide is ui.SidebarShell's plain-variant slide; topBarSlide is the
-// folded bar's fade. The search bar and the size pill slide and fade on the
-// same scale: quick feedback in ~120-160ms, exits a touch shorter.
+// Motion mapping, step 1 (move existing constants onto the design
+// tokens without changing values): sidebarSlide 220ms = MotionSlow;
+// topBarSlide, hudFadeIn and paneFade 120ms = MotionFast; panelFade
+// 180ms = MotionBase. Behavior timings below are not motion and stay
+// outside the motion tokens. The agreed convergence (#53) follows in
+// its own step.
 const (
-	sidebarSlide = 220 * time.Millisecond
-	topBarSlide  = 120 * time.Millisecond
+	sidebarSlide = design.MotionSlow
+	topBarSlide  = design.MotionFast
 	searchShow   = 160 * time.Millisecond
 	searchHide   = 140 * time.Millisecond
-	hudFadeIn    = 120 * time.Millisecond
+	hudFadeIn    = design.MotionFast
 	hudFadeOut   = 150 * time.Millisecond
 	// hudLinger is how long the divider shares stay up after release.
 	hudLinger = 250 * time.Millisecond
 	hudDwell  = 900 * time.Millisecond
 	// sizeHUDFallback finishes a size pill request if no layout arrives.
 	sizeHUDFallback = 100 * time.Millisecond
-	paneFade        = 120 * time.Millisecond
-	panelFade       = 180 * time.Millisecond
+	paneFade        = design.MotionFast
+	panelFade       = design.MotionBase
 )
 
-// fadeTransition is the platform-run opacity fade for a style flip (focus
-// dimming, a close button appearing): no per-frame work here, and nothing
-// at all when the user prefers reduced motion.
 // animateTabList arms the layout animation for the next commit so a tab
 // joining or leaving slides its neighbours instead of jumping them. It is
 // the platform's compositor-side layout animation; reduced motion skips it.
@@ -1761,32 +1761,25 @@ func (w *Workspace) animateTabList() {
 		return
 	}
 	w.scope.AnimateLayout(core.LayoutAnimation{
-		Create: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: 180 * time.Millisecond},
+		Create: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: design.MotionBase},
 		Update: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: 200 * time.Millisecond},
 		Delete: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: 150 * time.Millisecond},
 	})
 }
 
-func fadeTransition(cx *core.Scope, d time.Duration) core.Transition {
-	if cx.Env().ReduceMotion() {
-		return core.Transition{}
-	}
-	return core.Transition{Duration: d, Easing: core.EaseOut, Properties: core.TransitionOpacity}
-}
-
 // TitleBarHeight is the room the platform's window controls take at the top,
 // which main.go gives nsgo.WindowTitleBar.
-const TitleBarHeight core.Points = 40
+const TitleBarHeight core.Points = design.TitleBarHeight
 
 // The folded bar is as tall as the platform's title bar, so the toggle and
 // the platform's own buttons share one center line.
 const collapsedTitleBarHeight = TitleBarHeight
 
-// The shell's icon buttons are 32 points across with a 16.25-point glyph;
+// The shell's icon buttons are Control across with an Icon glyph;
 // the window's own buttons use the same geometry and the text color.
 const (
-	shellButtonSize core.Points = 32
-	shellIconSize   core.Points = 16.25
+	shellButtonSize core.Points = design.Control
+	shellIconSize   core.Points = design.Icon
 )
 
 const (
@@ -1932,13 +1925,13 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 			}
 			w.toggleSearch()
 		}}
-	footer := core.View{TestID: "tab-bar-footer", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4,
+	footer := core.View{TestID: "tab-bar-footer", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: design.Space4,
 		FlexShrink: core.Shrink(0)}, Children: []core.Node{search}}
 
 	inner := core.View{TestID: "tab-bar-inner", StyleFunc: func() core.Style {
 		o, drift := sidebarInnerFade(float32(w.reveal.Get()))
 		return core.Style{Opacity: core.Alpha(o), Transform: core.Transform{TranslateX: drift},
-			Direction: core.Column, Gap: 6, FlexGrow: 1, MinHeight: core.Pt(0)}
+			Direction: core.Column, Gap: design.Space6, FlexGrow: 1, MinHeight: core.Pt(0)}
 	}, Children: []core.Node{
 		w.tabBarControls(cx),
 		core.View{TestID: "tab-list", Role: core.RoleTabList, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn,
@@ -1960,7 +1953,7 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 	}}
 	barBody := core.View{StyleFunc: func() core.Style {
 		mode := w.barMode.Get()
-		s := core.Style{Direction: core.Column, Gap: 6, FlexGrow: 1, MinHeight: core.Pt(0), Position: core.Relative, Overflow: core.Hidden, Height: core.Pct(100)}
+		s := core.Style{Direction: core.Column, Gap: design.Space6, FlexGrow: 1, MinHeight: core.Pt(0), Position: core.Relative, Overflow: core.Hidden, Height: core.Pct(100)}
 		if mode == sidebarFullscreenReveal {
 			bw := w.barWidth(cx)
 			p := float32(w.reveal.Get())
@@ -1983,7 +1976,7 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 			}
 			return s
 		}
-		s := core.Style{Direction: core.Column, Gap: 6, Background: sidebarBackground(cx),
+		s := core.Style{Direction: core.Column, Gap: design.Space6, Background: sidebarBackground(cx),
 			Padding:    core.Edges{Left: tabBarPadding, Right: tabBarPadding, Bottom: tabBarPadding},
 			AlignItems: core.AlignStretch, Height: core.Pct(100), Overflow: core.Hidden}
 		if w.sidebarLocked() {
@@ -2024,8 +2017,7 @@ func (w *Workspace) tabBarControls(cx *core.Scope) core.Node {
 	const buttonGap = 0
 	left := float32(desktop.TitleBar(cx).Left)
 	name := core.Text{Content: "xTTY", MaxLines: 1, TestID: "app-name",
-		Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FontSize: 13, LineHeight: 18,
-			FontWeight: core.FontWeightBold, TextAlign: core.TextAlignCenter},
+		Style:     design.TypeWindowTitle.Merge(core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), TextAlign: core.TextAlignCenter}),
 		StyleFunc: func() core.Style { return core.Style{Color: cx.Palette().Text} }}
 	plus := ui.IconButton{Icon: lucide.Plus, Label: i18n.T(cx, i18n.NewTab), TestID: "new-tab", Size: shellButtonSize, IconSize: shellIconSize,
 		Tint: func() core.Color { return cx.Palette().Text }, OnPress: func() {
@@ -2164,7 +2156,7 @@ func (w *Workspace) snapshotDragStart(t *Tab, ev core.MouseButtonEvent) {
 	if ok {
 		w.dragGrabY = b.Origin.Y + ev.Position.Y
 	} else {
-		w.dragGrabY = core.Points(idx*tabPitch) + ev.Position.Y
+		w.dragGrabY = core.Points(idx)*tabPitch + ev.Position.Y
 	}
 	// Fill every row's bounds from its layout when built, else from the
 	// fixed row pitch: lazy Each placeholders far from the viewport have no
@@ -2176,7 +2168,7 @@ func (w *Workspace) snapshotDragStart(t *Tab, ev core.MouseButtonEvent) {
 			continue
 		}
 		w.dragBounds[x.key] = core.Bounds{
-			Origin: core.Point{Y: core.Points(i * tabPitch)},
+			Origin: core.Point{Y: core.Points(i) * tabPitch},
 			Size:   core.Size{Width: w.tabListSize.Width, Height: tabRowHeight},
 		}
 	}
@@ -2310,14 +2302,14 @@ func tabContentHeight(count int) core.Points {
 	if count <= 0 {
 		return 0
 	}
-	return core.Points(count*tabPitch - tabListGap)
+	return core.Points(count)*tabPitch - tabListGap
 }
 
 // tabSlotAtContentY counts the tab row centres above content-local y.
 func tabSlotAtContentY(y core.Points, count int) int {
 	slot := 0
 	for i := range count {
-		if core.Points(i*tabPitch)+tabRowHeight/2 < y {
+		if core.Points(i)*tabPitch+tabRowHeight/2 < y {
 			slot++
 		} else {
 			break
@@ -2333,7 +2325,7 @@ func tabSlotTop(slot, count int) core.Points {
 		return 0
 	}
 	slot = min(max(slot, 0), count)
-	return max(core.Points(slot*tabPitch-3), 0)
+	return max(core.Points(slot)*tabPitch-3, 0)
 }
 
 // tabRevealOffset returns the nearest scroll offset that shows row index of
@@ -2342,7 +2334,7 @@ func tabRevealOffset(index, count int, offset, viewport core.Points) core.Points
 	if index < 0 || index >= count || viewport <= 0 {
 		return offset
 	}
-	top := core.Points(index * tabPitch)
+	top := core.Points(index) * tabPitch
 	bottom := top + tabRowHeight
 	to := offset
 	if top < offset {
@@ -2571,8 +2563,8 @@ func (w *Workspace) tabDragGhostView(cx *core.Scope) core.Node {
 			return core.Style{Position: core.Absolute,
 				Left: core.Pt(g.pos.X - g.grab.X), Top: core.Pt(g.pos.Y - g.grab.Y),
 				Width: core.Pt(w.tabListSize.Width), Height: core.Pt(tabRowHeight),
-				CornerRadius: 8, Background: tint(colors.Accent, 0.22),
-				Padding: core.Symmetric(6, 8), Direction: core.Row, AlignItems: core.AlignCenter,
+				CornerRadius: design.RadiusControl, Background: tint(colors.Accent, 0.22),
+				Padding: core.Symmetric(design.Space6, design.Space8), Direction: core.Row, AlignItems: core.AlignCenter,
 				ZIndex: 6, PointerEvents: core.PointerEventsNone}
 		}, Children: []core.Node{
 			core.Text{ContentFunc: func() string {
@@ -2581,7 +2573,7 @@ func (w *Workspace) tabDragGhostView(cx *core.Scope) core.Node {
 				}
 				return ""
 			}, MaxLines: 1,
-				Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FontSize: 13, FontWeight: core.FontWeightMedium, Color: colors.Text}},
+				Style: design.TypeTabTitle.Merge(core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), Color: colors.Text})},
 		}}
 	}}
 }
@@ -2785,18 +2777,20 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 	selected := func() bool { return w.active.Get() == t.key }
 	fill := func(alpha float32) core.Color { return tint(colors.Accent, alpha) }
 	const (
-		tabCloseSize    = 24
+		tabCloseSize    = design.ControlCompact
 		tabCloseGap     = 4
 		tabCloseReserve = tabCloseSize + tabCloseGap
 	)
 	// Fixed height: the close button comes and goes with hover, and a row
 	// that grew for it would push the tabs below down and back.
 	style := core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(tabRowHeight),
-		Padding: core.Symmetric(6, 8), CornerRadius: 8, Overflow: core.Hidden, Width: core.Pct(100)}
+		Padding: core.Symmetric(design.Space6, design.Space8), CornerRadius: design.RadiusControl, Overflow: core.Hidden, Width: core.Pct(100)}
 	textStyle := func() core.Style {
-		s := core.Style{FontSize: tabTitleFontSize, Color: mutedInk(cx)}
+		s := design.TypeTabTitle.Merge(core.Style{Color: mutedInk(cx)})
 		if selected() {
-			s.Color, s.FontWeight = colors.Text, core.FontWeightMedium
+			s.Color = colors.Text
+		} else {
+			s.FontWeight = core.FontWeightNormal
 		}
 		return s
 	}
@@ -2807,7 +2801,7 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 		return selected() || t.hover.Get()
 	}
 	close := ui.IconButton{Icon: lucide.X, Label: i18n.T(cx, i18n.CloseTab), TestID: "tab-close-" + t.key,
-		Size: tabCloseSize, IconSize: 16.25, Tint: func() core.Color { return colors.Text },
+		Size: tabCloseSize, IconSize: shellIconSize, Tint: func() core.Color { return colors.Text },
 		// Keep Disabled on the old condition rather than closeShown: a selected
 		// tab's button stays enabled (though hidden and untargetable) during a
 		// sibling drag, preserving enablement semantics.
@@ -2840,7 +2834,7 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 		if width <= 0 {
 			return false
 		}
-		font := core.Font{Size: tabTitleFontSize}
+		font := core.Font{Size: design.TypeTabTitle.FontSize}
 		if selected() {
 			font.Weight = core.FontWeightMedium
 		}
@@ -2849,7 +2843,7 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 	truncated := titleOverflows
 	uiColors := ui.ColorsOf(cx)
 	tip := core.Show{When: truncated, Then: func(*core.Scope) core.Node {
-		return core.View{Style: core.Style{CornerRadius: ui.RadiusSmall, Padding: core.Symmetric(4, 8), MaxWidth: core.Pt(280)},
+		return core.View{Style: core.Style{CornerRadius: design.RadiusNested, Padding: core.Symmetric(design.Space4, design.Space8), MaxWidth: core.Pt(280)},
 			StyleFunc: func() core.Style {
 				return core.Style{Background: uiColors.Text(), Shadows: ui.FinOf(cx).Raised().Shadows}
 			},
@@ -2927,7 +2921,7 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 						opaque, clear := core.RGBA(0xffffff, 1), core.RGBA(0xffffff, 0)
 						width := visibleTitleWidth()
 						s.Mask = &core.Gradient{Kind: core.GradientLinear, Angle: angle, Stops: []core.ColorStop{
-							{Color: opaque, At: core.Pt(max(width-tabFadeSpan, 0))},
+							{Color: opaque, At: core.Pt(max(width-design.TypeTabTitle.FontSize, 0))},
 							{Color: clear, At: core.Pt(width)},
 						}}
 					}
@@ -2946,9 +2940,9 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 				if shown {
 					pointer = core.PointerEventsOn
 				}
-				return core.Style{Position: core.Absolute, Top: core.Pt((tabRowHeight - tabCloseSize) / 2), Right: core.Pt(8),
+				return core.Style{Position: core.Absolute, Top: core.Pt((tabRowHeight - tabCloseSize) / 2), Right: core.Pt(design.Space8),
 					Width: core.Pt(tabCloseSize), Height: core.Pt(tabCloseSize), ZIndex: 1,
-					Opacity: core.Alpha(o), PointerEvents: pointer, Transition: fadeTransition(cx, paneFade)}
+					Opacity: core.Alpha(o), PointerEvents: pointer, Transition: design.AppFade(cx, paneFade)}
 			}, Children: []core.Node{close}},
 		}}
 }
@@ -2960,7 +2954,7 @@ func (w *Workspace) searchInputWidth(cx *core.Scope) core.Points {
 	if text == "" {
 		text = i18n.T(cx, i18n.SearchPlaceholder)
 	}
-	return core.Points(cx.MeasureText(text, core.Font{Size: 13}).Width) + 28
+	return core.Points(cx.MeasureText(text, core.Font{Size: ui.TypeBody.FontSize}).Width) + 28
 }
 
 // searchBar is the find field over the terminal: Enter finds the text (the
@@ -2994,18 +2988,18 @@ func (w *Workspace) searchBar(cx *core.Scope) core.Node {
 		Placeholder: i18n.T(cx, i18n.SearchPlaceholder),
 		Role:        core.RoleSearchField,
 		TestID:      "search-input",
-		// CornerRadius is the find bar's 10 minus its 6pt padding, so the
-		// input's curve shares the bar rim's centre.
+		// CornerRadius is the find bar's RadiusOverlay minus its Space6
+		// padding, so the input's curve shares the bar rim's centre.
 		// The minimum width is twenty characters of the field's font, the
 		// search entry convention Ghostty uses (width-chars: 20); it grows
 		// with the text past that, to the container's edge.
-		Style: core.Style{Height: core.Pt(30), MinWidth: core.Pt(core.Points(cx.MeasureText("00000000000000000000", core.Font{Size: 13}).Width) + 28),
-			FlexShrink: core.Shrink(1), CornerRadius: 4},
+		Style: core.Style{Height: core.Pt(30), MinWidth: core.Pt(core.Points(cx.MeasureText("00000000000000000000", core.Font{Size: ui.TypeBody.FontSize}).Width) + 28),
+			FlexShrink: core.Shrink(1), CornerRadius: design.RadiusNested},
 		StyleFunc: func() core.Style {
 			return core.Style{Width: core.Pt(w.searchInputWidth(cx))}
 		}}
 	button := func(id string, icon func() *core.SVG, label i18n.Msg, fn func()) core.Node {
-		return ui.IconButton{Icon: icon, Label: i18n.T(cx, label), TestID: id, Size: 24, IconSize: shellIconSize, Tint: iconTint, OnPress: fn}
+		return ui.IconButton{Icon: icon, Label: i18n.T(cx, label), TestID: id, Size: design.ControlCompact, IconSize: shellIconSize, Tint: iconTint, OnPress: fn}
 	}
 	children := []core.Node{input,
 		// The match count takes room only once there is a count to show, at its
@@ -3015,7 +3009,7 @@ func (w *Workspace) searchBar(cx *core.Scope) core.Node {
 		core.Show{When: func() bool { return countText() != "" },
 			Then: func(*core.Scope) core.Node {
 				return core.Text{ContentFunc: countText, TestID: "search-count",
-					Style: core.Style{FontSize: 12}, StyleFunc: func() core.Style { return core.Style{Color: muted()} }}
+					Style: core.Style{FontSize: ui.TypeCaption.FontSize}, StyleFunc: func() core.Style { return core.Style{Color: muted()} }}
 			}},
 	}
 	// The three icon buttons sit edge to edge in their own group, like the
@@ -3027,12 +3021,12 @@ func (w *Workspace) searchBar(cx *core.Scope) core.Node {
 		button("search-next", lucide.ChevronDown, i18n.NextMatch, func() { w.submitSearch(false) }),
 		button("search-close", lucide.X, i18n.CloseSearch, w.closeSearch)}}
 	children = append(children, group)
-	return core.View{Style: core.Style{Position: core.Absolute, Left: core.Pt(12), Right: core.Pt(12), Bottom: core.Pt(12), ZIndex: 10},
+	return core.View{Style: core.Style{Position: core.Absolute, Left: core.Pt(design.Space12), Right: core.Pt(design.Space12), Bottom: core.Pt(design.Space12), ZIndex: 10},
 		Children: []core.Node{core.View{TestID: "search-bar", OnPress: func(core.PressEvent) {},
 			StyleFunc: func() core.Style {
 				return ui.FinOf(cx).Glass().Over(core.Style{Width: core.FitContent, MaxWidth: core.Pct(100), Overflow: core.Hidden,
 					Opacity: core.Alpha(w.searchReveal.Get()), Transform: core.Transform{TranslateY: core.Points(6 * (1 - w.searchReveal.Get()))},
-					Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Padding: core.All(6), CornerRadius: 10,
+					Direction: core.Row, AlignItems: core.AlignCenter, Gap: design.Space4, Padding: core.All(design.Space6), CornerRadius: design.RadiusOverlay,
 					BorderWidth: 0, Background: ui.Alpha(chromeSurface(cx, 0.06), 0.92),
 					Shadows: []core.BoxShadow{{Color: core.RGBA(0, 0.3), Offset: core.Point{Y: 4}, Blur: 16}}})
 			},
