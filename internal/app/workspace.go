@@ -1665,7 +1665,7 @@ func (w *Workspace) errorPanel(cx *core.Scope, key, msg string) core.Node {
 	}
 	button := func(id, label string, fn func()) core.Node {
 		return base.Button{TestID: id + "-" + key, Label: label, OnPress: func(core.PressEvent) { fn() },
-			Style: core.Style{MinHeight: core.Pt(30), Padding: core.Symmetric(5, design.Space12), CornerRadius: 6,
+			Style: core.Style{MinHeight: core.Pt(30), Padding: core.Symmetric(5, design.Space12), CornerRadius: design.RadiusControl,
 				AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: colors.SurfacePressed,
 				Hover: &core.Style{Background: colors.SurfaceHover}},
 			Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: ui.TypeBody.FontSize}, StyleFunc: func() core.Style {
@@ -1734,16 +1734,17 @@ const (
 // Motion mapping, step 1 (move existing constants onto the design
 // tokens without changing values): sidebarSlide 220ms = MotionSlow;
 // topBarSlide, hudFadeIn and paneFade 120ms = MotionFast; panelFade
-// 180ms = MotionBase. Behavior timings below are not motion and stay
-// outside the motion tokens. The agreed convergence (#53) follows in
-// its own step.
+// 180ms = MotionBase. Step 2 (the agreed convergence, #53):
+// searchShow 160ms -> 180ms (MotionBase), searchHide 140ms -> 120ms
+// (MotionFast), hudFadeOut 150ms -> 120ms (MotionFast). Behavior
+// timings below are not motion and stay outside the motion tokens.
 const (
 	sidebarSlide = design.MotionSlow
 	topBarSlide  = design.MotionFast
-	searchShow   = 160 * time.Millisecond
-	searchHide   = 140 * time.Millisecond
+	searchShow   = design.MotionBase // converged: was 160ms
+	searchHide   = design.MotionFast // converged: was 140ms
 	hudFadeIn    = design.MotionFast
-	hudFadeOut   = 150 * time.Millisecond
+	hudFadeOut   = design.MotionFast // converged: was 150ms
 	// hudLinger is how long the divider shares stay up after release.
 	hudLinger = 250 * time.Millisecond
 	hudDwell  = 900 * time.Millisecond
@@ -1760,10 +1761,12 @@ func (w *Workspace) animateTabList() {
 	if w.scope.Env().ReduceMotion() {
 		return
 	}
+	// Convergence (#53): Update 200ms -> 180ms and Delete 150ms ->
+	// 120ms, onto MotionBase and MotionFast; Create was already 180ms.
 	w.scope.AnimateLayout(core.LayoutAnimation{
 		Create: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: design.MotionBase},
-		Update: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: 200 * time.Millisecond},
-		Delete: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: 150 * time.Millisecond},
+		Update: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: design.MotionBase},
+		Delete: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: design.MotionFast},
 	})
 }
 
