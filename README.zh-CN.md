@@ -28,7 +28,7 @@
 - **搜索**：标签栏搜索按钮或 `Ctrl+Shift+F`，搜索屏幕与回滚缓冲，带实时匹配计数。
 - **跟随语言**：界面跟随系统区域设置，支持英文与简体中文。
 - **靠变暗区分焦点**：分屏中未聚焦窗格降至 70% 透明度而非加边框；单窗格永不变暗。
-- **配置文件**：手改 `~/.config/xtty/config.toml`——首次运行会生成带注释的文件，保存后即热重载。暂时没有设置界面；配置面仍在变动中。
+- **配置文件**：手改 `~/.config/io.github.everyx.xtty/config.toml`（Linux；`$XDG_CONFIG_HOME` 与其他平台见下文“配置”）——首次运行会生成带注释的文件，保存后即热重载。暂时没有设置界面；配置面仍在变动中。
 - **多窗口**：每个窗口有自己的标签与分屏。`F11` 切换当前窗口的原生全屏；全屏时隐藏侧栏，退出后恢复进入前的展开或折叠状态。
 - **通知**：程序可通过 OSC 9 与 OSC 777 发桌面通知。
 - **桌面启动集成**：`.deb` 与 Arch 包声明 `X-TerminalArgExec`、`X-TerminalArgDir` 与 `X-TerminalArgHold` 供 `xdg-terminal-exec` 使用，并声明 `Implements=org.freedesktop.Terminal1`、`DBusActivatable=true` 及 D-Bus 激活服务以支持 Terminal Intent（`org.freedesktop.Terminal1.LaunchCommand`）。AppImage 因为无法向宿主安装 D-Bus 激活服务，保留 Exec 启动和 `X-TerminalArg*` 键。
@@ -67,7 +67,7 @@ xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window] [--hold] [-e 
 
 `-e COMMAND [ARG...]`（或 `-- COMMAND [ARG...]`）会在新终端里运行该程序而不是配置的 shell，命令参数原样传入。启动进程会把可执行文件解析为绝对路径（给了 `DIR` 时相对路径按 `DIR` 解析）并在那里校验，因此即使运行中的实例有不同 `PATH` 或工作目录，命令缺失时也不会打开窗口；`--hold` 会在程序退出后保留终端最后的画面。生成的桌面项会声明 `X-TerminalArgExec`、`X-TerminalArgDir` 与 `X-TerminalArgHold`，让 `xdg-terminal-exec` 能为 htop 这类 `Terminal=true` 应用选择 xTTY。
 
-`--list-themes` 会列出所有可用的主题名（内置主题、`$XDG_CONFIG_HOME/xtty/themes` 下的文件，以及 Ghostty 的用户主题），每行一个，然后退出，不打开窗口；不能和启动参数一起使用。
+`--list-themes` 会列出所有可用的主题名（内置主题、`$XDG_CONFIG_HOME/io.github.everyx.xtty/themes` 下的文件，以及 Ghostty 的用户主题），每行一个，然后退出，不打开窗口；不能和启动参数一起使用。
 
 shell 补全脚本按需生成，Linux 安装包会自动安装：
 
@@ -83,7 +83,9 @@ xtty completion fish
 
 ## 配置
 
-文件位于 `~/.config/xtty/config.toml`（或 `$XDG_CONFIG_HOME/xtty/config.toml`），首次生成时包含全部默认值与逐项注释，改完保存即热重载。
+文件位于 `~/.config/io.github.everyx.xtty/config.toml`（设置了 `XDG_CONFIG_HOME` 时为 `$XDG_CONFIG_HOME/io.github.everyx.xtty/config.toml`），首次生成时包含全部默认值与逐项注释，改完保存即热重载。
+
+旧的 `~/.config/xtty` 路径不再被读取（这是 0.x 版本的破坏性变更，不做自动迁移）。
 
 ```toml
 [appearance]
@@ -103,7 +105,7 @@ cursor_style = "block"  # 默认光标形状："block"、"bar" 或 "underline"
 theme = ""              # "" 保留 VS Code 两套；主题名；或 "light:名称,dark:名称"
 ```
 
-`appearance.theme` 决定应用的明暗外观，为空时跟随桌面；`terminal.theme` 单独选择终端配色：为空保留内置 VS Code 深/浅两套；填写主题名（或主题文件的绝对路径）时明暗外观共用这一套；`light:名称,dark:名称` 按当前生效的明暗外观取用。主题优先从 `$XDG_CONFIG_HOME/xtty/themes`（默认 `~/.config/xtty/themes`）查找，其次是 Ghostty 用户主题目录 `$XDG_CONFIG_HOME/ghostty/themes`，最后是内置主题；也支持绝对路径和 `~/` 开头。可用 `xtty --list-themes` 查看名称，装了 Ghostty 也可用 `ghostty +list-themes`。主题只作用于终端配色，应用外壳仍跟随桌面的强调色与外观，窗口材质会按既有透明度给所选主题背景染色。未知或无效主题会报配置错误：启动时使用默认值，热重载时保留上一份生效的设置。
+`appearance.theme` 决定应用的明暗外观，为空时跟随桌面；`terminal.theme` 单独选择终端配色：为空保留内置 VS Code 深/浅两套；填写主题名（或主题文件的绝对路径）时明暗外观共用这一套；`light:名称,dark:名称` 按当前生效的明暗外观取用。主题优先从 `$XDG_CONFIG_HOME/io.github.everyx.xtty/themes`（默认 `~/.config/io.github.everyx.xtty/themes`）查找，其次是 Ghostty 用户主题目录 `$XDG_CONFIG_HOME/ghostty/themes`，最后是内置主题；也支持绝对路径和 `~/` 开头。可用 `xtty --list-themes` 查看名称，装了 Ghostty 也可用 `ghostty +list-themes`。主题只作用于终端配色，应用外壳仍跟随桌面的强调色与外观，窗口材质会按既有透明度给所选主题背景染色。未知或无效主题会报配置错误：启动时使用默认值，热重载时保留上一份生效的设置。
 
 缺失字形由 fontconfig 自动回退：你只需指定主字体。
 

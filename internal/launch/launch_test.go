@@ -323,3 +323,31 @@ func TestParseListThemesFalseIsNotALaunchRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestParseHomeDirForms(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub dir")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A backslash after the first separator is a literal character on
+	// Linux, so this is one entry named `sub\dir` in the home directory.
+	literal := filepath.Join(root, `sub\dir`)
+	if err := os.Mkdir(literal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", root)
+	for _, tc := range []struct{ in, want string }{
+		{"~", root},
+		{"~/sub dir", sub},
+		{`~\sub dir`, sub},
+		{`~/sub\dir`, literal},
+		{`~\sub\dir`, literal},
+		{`~\/sub dir`, sub},
+	} {
+		req, ok, err := Parse([]string{"-d", tc.in})
+		if err != nil || !ok || req.Dir != tc.want {
+			t.Errorf("Parse(-d %q) = %+v, %v, %v; want dir %q", tc.in, req, ok, err, tc.want)
+		}
+	}
+}

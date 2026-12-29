@@ -54,8 +54,8 @@ func main() {
 	intentCtx, stopIntent := context.WithCancel(context.Background())
 	defer stopIntent()
 	nsgo.Run(func(app *core.Scope) {
-		c, err := config.Load()
-		a := xtty.New(c)
+		c, err := config.LoadIn(app.ConfigDir())
+		a := xtty.NewWithConfigDir(c, app.ConfigDir())
 		a.SetAppScope(app)
 		if initial != nil {
 			a.SetInitialLaunch(*initial)
@@ -66,8 +66,8 @@ func main() {
 		// The size the window last had goes in before the window opens: after
 		// SetMainView it is too late for the window's first frame.
 		a.RestoreFrame(app)
-		if path, err := config.Path(); err == nil {
-			config.Watch(path, 500e6, a.ReloadAsync)
+		if app.ConfigDir() != "" {
+			config.WatchIn(app.ConfigDir(), 500e6, a.ReloadAsync)
 		}
 		windowShown := !dbusActivated
 		showMain := func() {

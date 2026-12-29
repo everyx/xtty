@@ -34,7 +34,8 @@ clipboard_read = false
 # still request their own shape at runtime; this is what they reset to.
 cursor_style = "block"
 # Terminal palette: "" keeps the bundled VS Code light/dark pair; a theme
-# name (built-in, ~/.config/xtty/themes, or Ghostty's themes) applies to both
-# appearances; "light:Name,dark:Name" follows light/dark appearance.
+# name (built-in, a file in the themes/ directory next to this config file,
+# or Ghostty's themes) applies to both appearances;
+# "light:Name,dark:Name" follows light/dark appearance.
 theme = ""
 `

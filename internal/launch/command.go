@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"xtty/internal/config"
+	"xtty/internal/pathx"
 )
 
 const (
@@ -65,7 +66,10 @@ func newCommand() (*cobra.Command, *launchFlags) {
 			if cmd.Flags().Changed(flagWorkingDirectory) || cmd.Flags().Changed(flagNewTab) || cmd.Flags().Changed(flagNewWindow) || cmd.Flags().Changed(flagHold) {
 				return errors.New("--list-themes cannot be combined with launch options")
 			}
-			for _, name := range config.ThemeNames() {
+			// Pre-nsgo.Run there is no app scope, so use the scope-free app
+			// config directory.
+			dir := config.AppConfigDir()
+			for _, name := range config.ThemeNamesIn(dir) {
 				if _, err := fmt.Fprintln(cmd.OutOrStdout(), name); err != nil {
 					return err
 				}
@@ -126,17 +130,15 @@ func completeDirectories(cmd *cobra.Command, args []string, toComplete string) (
 	}
 	displayDir := ""
 	displayBase := toComplete
-	if i := strings.LastIndexByte(toComplete, '/'); i >= 0 {
+	if i := lastSep(toComplete); i >= 0 {
 		displayDir = toComplete[:i+1]
 		displayBase = toComplete[i+1:]
 	}
 	searchDir := displayDir
 	if searchDir == "" {
 		searchDir = "."
-	} else if strings.HasPrefix(searchDir, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			searchDir = filepath.Join(home, displayDir[2:])
-		}
+	} else if expanded, err := pathx.ExpandHome(searchDir); err == nil {
+		searchDir = expanded
 	}
 	entries, err := os.ReadDir(searchDir)
 	if err != nil {
@@ -158,6 +160,24 @@ func completeDirectories(cmd *cobra.Command, args []string, toComplete string) (
 		out = append(out, displayDir+name+"/")
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp | cobra.ShellCompDirectiveNoSpace
+}
+
+// lastSep is the index of the separator between the directory and the
+// name being completed, or -1 when there is none. It follows
+// pathx.ExpandHome: '/' is the separator, and a backslash counts only as
+// the single separator right after a leading "~" ("~\\rest") — and only
+// when no '/' follows it. Every later backslash is an ordinary character
+// in a Linux filename, so "~/sub\\dir" and "~\\sub\\dir" complete the
+// literal entry "sub\\dir" in the home directory, while "~\\/sub" still
+// splits at its '/'.
+func lastSep(s string) int {
+	if i := strings.LastIndexByte(s, '/'); i >= 0 {
+		return i
+	}
+	if strings.HasPrefix(s, `~\`) {
+		return 1
+	}
+	return -1
 }
 
 func validShell(shell string) bool {
