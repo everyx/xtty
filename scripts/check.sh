@@ -243,11 +243,10 @@ for target in ${targets//,/ }; do
       echo "$appimage: extraction returned no members" >&2
       exit 1
     fi
+    # NSGo keeps linux.share in the AppImage (including the inert host
+    # D-Bus service file), but leaves the activation keys out of its
+    # desktop entry; the entry below is what starts the AppImage with Exec.
     assert_members "$appimage" "$appimage_members" "${completion_paths[@]}"
-    if [ -e "$appimage_root/usr/share/dbus-1/services/io.github.everyx.xtty.service" ]; then
-      echo "$appimage: AppImage must not carry the host D-Bus activation service" >&2
-      exit 1
-    fi
     appimage_desktop="$appimage_root/io.github.everyx.xtty.desktop"
     if [ ! -f "$appimage_desktop" ]; then
       echo "$appimage: missing desktop entry" >&2
@@ -294,10 +293,6 @@ for target in ${targets//,/ }; do
       exit 1
     fi
     assert_members "$appimage" "$appimage_members" "${completion_paths[@]}"
-    if printf '%s\n' "$appimage_members" | grep -qx 'usr/share/dbus-1/services/io.github.everyx.xtty.service'; then
-      echo "$appimage: AppImage must not carry the host D-Bus activation service" >&2
-      exit 1
-    fi
   else
     echo "warning: unsquashfs missing; skipping non-native AppImage check" >&2
   fi
