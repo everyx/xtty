@@ -2132,7 +2132,7 @@ const (
 )
 
 // tabDragType is the payload type of a cross-window tab drag.
-const tabDragType = "io.github.everyx.xtty.tab"
+const tabDragType = config.AppID + ".tab"
 
 // snapshotDragStart records the press geometry and the tab a desktop drag
 // would carry. The press becomes a drag only once it passes

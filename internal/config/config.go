@@ -3,9 +3,16 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
+
+	"github.com/nsgo-dev/nsgo/core"
 )
+
+// AppID is xTTY's application ID (nsgo.yaml). It is the one source for the
+// app-scoped directory name NSGo derives from core.AppDirs/Scope.ConfigDir
+// (io.github.everyx.xtty under the config base directory on Linux) and for
+// the D-Bus bus name.
+const AppID = "io.github.everyx.xtty"
 
 // Config is every setting xtty has. The zero value of each field means the
 // default, spelled out in Default.
@@ -82,9 +89,10 @@ type Terminal struct {
 	// DECSCUSR; this is the shape they reset to.
 	CursorStyle string `toml:"cursor_style"`
 	// Theme selects the terminal's palette: "" keeps the bundled VS Code
-	// light/dark pair; a theme name from ~/.config/xtty/themes (or Ghostty's
-	// themes, or an absolute file path) applies to both appearances;
-	// "light:<name>,dark:<name>" follows light/dark appearance.
+	// light/dark pair; a theme name from the themes/ directory inside the
+	// app config directory (or Ghostty's themes, or an absolute file path)
+	// applies to both appearances; "light:<name>,dark:<name>" follows
+	// light/dark appearance.
 	Theme string `toml:"theme"`
 }
 
@@ -98,23 +106,30 @@ func Default() Config {
 	}
 }
 
-// Dir is where xtty's file lives: $XDG_CONFIG_HOME/xtty, or ~/.config/xtty.
-func Dir() (string, error) {
-	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
-		return filepath.Join(d, "xtty"), nil
-	}
-	h, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(h, ".config", "xtty"), nil
+// AppConfigDir is the scope-free app config directory:
+// core.AppDirs(AppID).Config. On Linux that is
+// $XDG_CONFIG_HOME/io.github.everyx.xtty (or ~/.config/io.github.everyx.xtty
+// by default), following NSGo's XDG rules (relative XDG or HOME paths are
+// ignored); on other platforms it is whatever NSGo returns. The running
+// app must prefer its scope's ConfigDir (core.Scope.ConfigDir), passed to
+// LoadIn and friends explicitly; this helper is for pre-nsgo.Run CLI paths
+// (--list-themes) and as a fallback in tests that have no scope.
+func AppConfigDir() string {
+	return core.AppDirs(AppID).Config
 }
 
-// Path is the config file's path.
-func Path() (string, error) {
-	d, err := Dir()
-	if err != nil {
-		return "", err
+// PathIn is the config file's path inside dir ("" when dir is "").
+func PathIn(dir string) string {
+	if dir == "" {
+		return ""
 	}
-	return filepath.Join(d, "config.toml"), nil
+	return filepath.Join(dir, "config.toml")
+}
+
+// ThemesDir is the user terminal themes directory inside dir.
+func ThemesDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "themes")
 }

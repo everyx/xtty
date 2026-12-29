@@ -10,19 +10,21 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base/terminal"
+
+	"xtty/internal/pathx"
 )
 
-// ResolveTerminalTheme parses spec and returns the light and dark terminal
-// palettes for it. An empty spec returns nil, nil, which keeps the bundled
+// ResolveTerminalThemeIn parses spec and returns the light and dark terminal
+// palettes for it, resolving theme names from dir/themes (the app config
+// directory's themes). An empty spec returns nil, nil, which keeps the bundled
 // VS Code light/dark pair.
 //
 // A single name applies to both appearances. A pair uses Ghostty's
 // light:name,dark:name syntax (both required, order free) and is selected by
-// the effective appearance. Names resolve from xTTY's own theme directory
-// ($XDG_CONFIG_HOME/xtty/themes, ~/.config/xtty/themes by default), then
-// Ghostty's user themes directory, then the bundled themes, or an absolute
-// path; a leading ~/ expands to the home directory.
-func ResolveTerminalTheme(spec string) (light, dark *terminal.Theme, err error) {
+// the effective appearance. Names resolve from dir/themes, then Ghostty's
+// user themes directory, then the bundled themes, or an absolute path; a
+// leading ~ expands via pathx.ExpandHome.
+func ResolveTerminalThemeIn(dir, spec string) (light, dark *terminal.Theme, err error) {
 	names, set, err := parseTerminalTheme(spec)
 	if err != nil {
 		return nil, nil, fmt.Errorf("terminal.theme: %w", err)
@@ -31,17 +33,17 @@ func ResolveTerminalTheme(spec string) (light, dark *terminal.Theme, err error) 
 		return nil, nil, nil
 	}
 	if names[0] == names[1] {
-		th, err := loadTerminalTheme(names[0])
+		th, err := loadTerminalTheme(dir, names[0])
 		if err != nil {
 			return nil, nil, fmt.Errorf("terminal.theme: %q: %w", names[0], err)
 		}
 		return th, th, nil
 	}
-	light, err = loadTerminalTheme(names[0])
+	light, err = loadTerminalTheme(dir, names[0])
 	if err != nil {
 		return nil, nil, fmt.Errorf("terminal.theme: light %q: %w", names[0], err)
 	}
-	dark, err = loadTerminalTheme(names[1])
+	dark, err = loadTerminalTheme(dir, names[1])
 	if err != nil {
 		return nil, nil, fmt.Errorf("terminal.theme: dark %q: %w", names[1], err)
 	}
@@ -114,39 +116,35 @@ func themePairSyntax(s string) bool {
 	return false
 }
 
-// loadTerminalTheme resolves a name from xTTY's own themes directory first,
-// then falls back to NSGo's Ghostty lookup (Ghostty user directory, bundled
-// themes, or absolute paths).
-func loadTerminalTheme(name string) (*terminal.Theme, error) {
-	if path, ok := xttyThemePath(name); ok {
+// loadTerminalTheme resolves a name from dir/themes first, then falls back
+// to NSGo's Ghostty lookup (Ghostty user directory, bundled themes, or
+// absolute paths).
+func loadTerminalTheme(dir, name string) (*terminal.Theme, error) {
+	if path, ok := userThemePath(dir, name); ok {
 		th, err := readTerminalTheme(path)
 		if !errors.Is(err, fs.ErrNotExist) {
 			return th, err
 		}
 	}
-	return terminal.GhosttyTheme(expandThemeHome(name))
+	expanded, err := pathx.ExpandHome(name)
+	if err != nil {
+		expanded = name
+	}
+	return terminal.GhosttyTheme(expanded)
 }
 
-// xttyThemePath returns the xTTY theme file for a plain theme name, or ok
-// false for absolute paths and names with path separators or dot segments,
-// which only NSGo's Ghostty resolver accepts.
-func xttyThemePath(name string) (path string, ok bool) {
+// userThemePath returns the theme file for a plain theme name in
+// dir/themes, or ok false for absolute paths and names with path separators
+// or dot segments, which only NSGo's Ghostty resolver accepts.
+func userThemePath(dir, name string) (path string, ok bool) {
 	if name == "" || filepath.IsAbs(name) || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return "", false
 	}
-	dir := xttyThemesDir()
-	if dir == "" {
+	themes := ThemesDir(dir)
+	if themes == "" {
 		return "", false
 	}
-	return filepath.Join(dir, name), true
-}
-
-func xttyThemesDir() string {
-	dir, err := Dir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(dir, "themes")
+	return filepath.Join(themes, name), true
 }
 
 func readTerminalTheme(path string) (*terminal.Theme, error) {
@@ -161,14 +159,14 @@ func readTerminalTheme(path string) (*terminal.Theme, error) {
 	return th, nil
 }
 
-// ThemeNames returns every theme name xTTY accepts, sorted: xTTY's user
-// themes, Ghostty's user themes, and NSGo's bundled themes, with duplicate
-// names listed once. A theme in xTTY's directory takes precedence when the
-// same name also exists in Ghostty's directory or the bundled set.
-func ThemeNames() []string {
+// ThemeNamesIn returns every theme name xTTY accepts, sorted: dir/themes
+// user themes, Ghostty's user themes, and NSGo's bundled themes, with
+// duplicate names listed once. A theme in dir/themes takes precedence when
+// the same name also exists in Ghostty's directory or the bundled set.
+func ThemeNamesIn(dir string) []string {
 	names := terminal.GhosttyThemes()
-	if dir := xttyThemesDir(); dir != "" {
-		if entries, err := os.ReadDir(dir); err == nil {
+	if themes := ThemesDir(dir); themes != "" {
+		if entries, err := os.ReadDir(themes); err == nil {
 			for _, entry := range entries {
 				name := entry.Name()
 				if entry.IsDir() || strings.HasPrefix(name, ".") {
@@ -185,19 +183,4 @@ func ThemeNames() []string {
 		return strings.Compare(a, b)
 	})
 	return slices.Compact(names)
-}
-
-// expandThemeHome expands a leading ~/ like Ghostty's theme path handling.
-func expandThemeHome(name string) string {
-	if name != "~" && !strings.HasPrefix(name, "~/") && !strings.HasPrefix(name, `~\`) {
-		return name
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return name
-	}
-	if name == "~" {
-		return home
-	}
-	return filepath.Join(home, name[2:])
 }

@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/godbus/dbus/v5"
+
+	"xtty/internal/config"
 )
 
 const (
@@ -21,7 +23,7 @@ const (
 	shellExecutable     = "/bin/sh"
 
 	// BusName is xTTY's application ID and the session bus name it owns.
-	BusName = "io.github.everyx.xtty"
+	BusName = config.AppID
 	// TerminalInterface is the Terminal Intent interface.
 	TerminalInterface = "org.freedesktop.Terminal1"
 	// ApplicationInterface is the desktop activation interface.

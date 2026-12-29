@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"xtty/internal/pathx"
 )
 
 // Action selects what a launch does in an already-running xTTY.
@@ -307,13 +309,11 @@ func wantsListThemes(args []string) bool {
 }
 
 func resolveDir(path string) (string, error) {
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("working directory %q: %w", path, err)
-		}
-		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
+	expanded, err := pathx.ExpandHome(path)
+	if err != nil {
+		return "", fmt.Errorf("working directory %q: %w", path, err)
 	}
+	path = expanded
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", fmt.Errorf("working directory %q: %w", path, err)

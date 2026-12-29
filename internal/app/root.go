@@ -30,6 +30,9 @@ func (a *App) init(cx *core.Scope) {
 	if a.appScope == nil {
 		a.appScope = cx
 	}
+	if a.configDir == "" {
+		a.configDir = cx.ConfigDir()
+	}
 	a.cfg = core.NewSignalFunc(cx, a.cfgValue, sameConfig)
 	a.barWidthInit = core.Points(tabBarWidth)
 	if a.frame != nil {

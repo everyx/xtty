@@ -22,8 +22,13 @@ type App struct {
 	// cfgValue is the settings until the scope makes cfg, the signal of them.
 	cfgValue config.Config
 	cfg      *core.Signal[config.Config]
+	// configDir is the app config directory themes resolve against: the
+	// running app's Scope.ConfigDir, injected by NewWithConfigDir from main.
+	// New falls back to the scope-free core.AppDirs(config.AppID).Config so
+	// existing test call sites keep working without a scope.
+	configDir string
 	// palettes is the resolved terminal palette pair for cfgValue. Stored
-	// atomically because config.Watch calls Reload off the UI goroutine.
+	// atomically because config.WatchIn calls Reload off the UI goroutine.
 	palettes atomic.Pointer[terminalPalettes]
 	ws       *Workspace
 	scope    *core.Scope
@@ -98,10 +103,20 @@ func (a *App) wsOfPanel(key string) *Workspace {
 	return nil
 }
 
-// New makes the app with the settings cfg holds.
+// New makes the app with the settings cfg holds, resolving terminal themes
+// against the scope-free app config directory (config.AppConfigDir). The
+// running app should use NewWithConfigDir with its scope's ConfigDir.
 func New(cfg config.Config) *App {
-	a := &App{cfgValue: cfg, sessions: xtterm.NewManager()}
-	p, err := resolveTerminalPalettes(cfg.Terminal.Theme)
+	return NewWithConfigDir(cfg, config.AppConfigDir())
+}
+
+// NewWithConfigDir makes the app with the settings cfg holds, resolving
+// terminal themes against dir (main passes the app scope's ConfigDir()).
+// Theme listing in the pre-nsgo.Run CLI uses core.AppDirs(config.AppID).Config,
+// which is the same directory on a normal run.
+func NewWithConfigDir(cfg config.Config, dir string) *App {
+	a := &App{cfgValue: cfg, configDir: dir, sessions: xtterm.NewManager()}
+	p, err := resolveTerminalPalettesIn(cfg.Terminal.Theme, dir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "xtty:", err)
 		p = defaultTerminalPalettes()
@@ -125,7 +140,7 @@ func (a *App) Config() *core.Signal[config.Config] { return a.cfg }
 // SetConfig applies settings read from the file. A terminal theme that no
 // longer resolves keeps the settings in force and reports the error.
 func (a *App) SetConfig(c config.Config) {
-	p, err := resolveTerminalPalettes(c.Terminal.Theme)
+	p, err := resolveTerminalPalettesIn(c.Terminal.Theme, a.configDir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "xtty:", err)
 		return

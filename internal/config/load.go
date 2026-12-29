@@ -13,15 +13,16 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// Load reads the config file, defaults for what it leaves out. A file that
-// does not exist is the defaults, written once so the user has something to
-// edit; a file that does not parse is an error naming its line.
-func Load() (Config, error) {
+// LoadIn reads the config file in dir (the app config directory), defaults
+// for what it leaves out. A file that does not exist is the defaults, written
+// once so the user has something to edit; a file that does not parse is an
+// error naming its line.
+func LoadIn(dir string) (Config, error) {
 	c := Default()
-	path, err := Path()
-	if err != nil {
-		return c, err
+	if dir == "" {
+		return c, errors.New("config: no config directory")
 	}
+	path := PathIn(dir)
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
@@ -32,11 +33,12 @@ func Load() (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	return Parse(b, path)
+	return ParseIn(b, path, dir)
 }
 
-// Parse decodes TOML into the defaults, so a key left out keeps its default.
-func Parse(b []byte, path string) (Config, error) {
+// ParseIn decodes TOML into the defaults, so a key left out keeps its
+// default, validating terminal themes against dir's themes directory.
+func ParseIn(b []byte, path, dir string) (Config, error) {
 	c := Default()
 	md, err := toml.Decode(string(b), &c)
 	if err != nil {
@@ -49,14 +51,15 @@ func Parse(b []byte, path string) (Config, error) {
 		}
 		return Default(), fmt.Errorf("%s: unknown settings: %s", path, strings.Join(keys, ", "))
 	}
-	if err := c.valid(); err != nil {
+	if err := c.validIn(dir); err != nil {
 		return Default(), err
 	}
 	return c, nil
 }
 
-// valid reports what a config may not say.
-func (c Config) valid() error {
+// validIn reports what a config may not say, resolving its terminal theme
+// against dir.
+func (c Config) validIn(dir string) error {
 	switch c.Appearance.Theme {
 	case "", "dark", "light":
 	default:
@@ -75,7 +78,7 @@ func (c Config) valid() error {
 	default:
 		return fmt.Errorf("terminal.cursor_style: %q is not block, bar or underline", c.Terminal.CursorStyle)
 	}
-	if _, _, err := ResolveTerminalTheme(c.Terminal.Theme); err != nil {
+	if _, _, err := ResolveTerminalThemeIn(dir, c.Terminal.Theme); err != nil {
 		return err
 	}
 	return nil
@@ -84,6 +87,7 @@ func (c Config) valid() error {
 // Watcher reports the file changing on disk, so edits reload without a
 // restart.
 type Watcher struct {
+	dir   string
 	path  string
 	mod   time.Time
 	size  int64
@@ -93,9 +97,11 @@ type Watcher struct {
 	once  sync.Once
 }
 
-// Watch polls path every d for a change of its modification time or size.
-func Watch(path string, d time.Duration, onChange func(Config, error)) *Watcher {
-	w := &Watcher{path: path, every: d, stop: make(chan struct{}), done: make(chan struct{})}
+// WatchIn polls dir/config.toml every d for a change of its modification
+// time or size, reloading with LoadIn(dir).
+func WatchIn(dir string, d time.Duration, onChange func(Config, error)) *Watcher {
+	path := PathIn(dir)
+	w := &Watcher{dir: dir, path: path, every: d, stop: make(chan struct{}), done: make(chan struct{})}
 	if st, err := os.Stat(path); err == nil {
 		w.mod, w.size = st.ModTime(), st.Size()
 	}
@@ -121,7 +127,7 @@ func Watch(path string, d time.Duration, onChange func(Config, error)) *Watcher 
 				return
 			default:
 			}
-			c, err := Load()
+			c, err := LoadIn(w.dir)
 			select {
 			case <-w.stop:
 				return

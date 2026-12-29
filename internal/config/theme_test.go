@@ -18,11 +18,11 @@ func isolateThemeDirs(t *testing.T) {
 
 func TestResolveTerminalThemeDefault(t *testing.T) {
 	isolateThemeDirs(t)
-	light, dark, err := ResolveTerminalTheme("")
+	light, dark, err := ResolveTerminalThemeIn(AppConfigDir(), "")
 	if err != nil || light != nil || dark != nil {
-		t.Fatalf("ResolveTerminalTheme(\"\") = %v, %v, %v; want nil, nil, nil", light, dark, err)
+		t.Fatalf("ResolveTerminalThemeIn(AppConfigDir(), \"\") = %v, %v, %v; want nil, nil, nil", light, dark, err)
 	}
-	c, err := Parse([]byte("[terminal]\ntheme = \"\"\n"), "config.toml")
+	c, err := ParseIn([]byte("[terminal]\ntheme = \"\"\n"), "config.toml", AppConfigDir())
 	if err != nil || c.Terminal.Theme != "" {
 		t.Fatalf("empty theme: %+v, %v", c.Terminal, err)
 	}
@@ -30,11 +30,11 @@ func TestResolveTerminalThemeDefault(t *testing.T) {
 
 func TestResolveTerminalThemeBuiltIn(t *testing.T) {
 	isolateThemeDirs(t)
-	c, err := Parse([]byte("[terminal]\ntheme = \"Dracula\"\n"), "config.toml")
+	c, err := ParseIn([]byte("[terminal]\ntheme = \"Dracula\"\n"), "config.toml", AppConfigDir())
 	if err != nil || c.Terminal.Theme != "Dracula" {
 		t.Fatalf("Dracula parse: %+v, %v", c.Terminal, err)
 	}
-	light, dark, err := ResolveTerminalTheme("Dracula")
+	light, dark, err := ResolveTerminalThemeIn(AppConfigDir(), "Dracula")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,9 +59,9 @@ func TestResolveTerminalThemePair(t *testing.T) {
 		"light=Rose Pine Dawn,dark=Rose Pine",
 	}
 	for _, spec := range specs {
-		light, dark, err := ResolveTerminalTheme(spec)
+		light, dark, err := ResolveTerminalThemeIn(AppConfigDir(), spec)
 		if err != nil {
-			t.Fatalf("ResolveTerminalTheme(%q): %v", spec, err)
+			t.Fatalf("ResolveTerminalThemeIn(AppConfigDir(), %q): %v", spec, err)
 		}
 		if light.Background != core.RGB(0xfaf4ed) || light.Foreground != core.RGB(0x575279) {
 			t.Fatalf("%q light = %+v, want Rose Pine Dawn", spec, light)
@@ -71,7 +71,7 @@ func TestResolveTerminalThemePair(t *testing.T) {
 		}
 	}
 	// Naming the same theme on both sides is one palette.
-	light, dark, err := ResolveTerminalTheme("light:Dracula,dark:Dracula")
+	light, dark, err := ResolveTerminalThemeIn(AppConfigDir(), "light:Dracula,dark:Dracula")
 	if err != nil || light != dark || light.Background != core.RGB(0x282a36) {
 		t.Fatalf("same pair = %v, %v, %v", light, dark, err)
 	}
@@ -81,7 +81,7 @@ func TestUserThemeDiscoveryAndPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	dir := filepath.Join(home, ".config", "xtty", "themes")
+	dir := filepath.Join(home, ".config", AppID, "themes")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -149,11 +149,11 @@ func TestUserThemeDiscoveryAndPaths(t *testing.T) {
 		}{"Ghostty Only", core.RGB(0x90a0b0)},
 	)
 	for _, tc := range cases {
-		c, err := Parse([]byte("[terminal]\ntheme = \""+strings.ReplaceAll(tc.spec, "\\", "/")+"\"\n"), "config.toml")
+		c, err := ParseIn([]byte("[terminal]\ntheme = \""+strings.ReplaceAll(tc.spec, "\\", "/")+"\"\n"), "config.toml", AppConfigDir())
 		if err != nil {
-			t.Fatalf("Parse(%q): %v", tc.spec, err)
+			t.Fatalf("ParseIn(%q): %v", tc.spec, err)
 		}
-		light, dark, err := ResolveTerminalTheme(c.Terminal.Theme)
+		light, dark, err := ResolveTerminalThemeIn(AppConfigDir(), c.Terminal.Theme)
 		if err != nil {
 			t.Fatalf("Resolve(%q): %v", tc.spec, err)
 		}
@@ -172,7 +172,7 @@ func TestUserThemeDiscoveryAndPaths(t *testing.T) {
 func TestOwnThemeErrorDoesNotFallBack(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	own := filepath.Join(xdg, "xtty", "themes")
+	own := filepath.Join(xdg, AppID, "themes")
 	ghostty := filepath.Join(xdg, "ghostty", "themes")
 	for _, dir := range []string{own, ghostty} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -185,15 +185,15 @@ func TestOwnThemeErrorDoesNotFallBack(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ghostty, "Broken"), []byte("background = #102030\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ResolveTerminalTheme("Broken"); err == nil || !strings.Contains(err.Error(), "Broken") {
-		t.Fatalf("ResolveTerminalTheme(Broken) = %v, want own theme parse error", err)
+	if _, _, err := ResolveTerminalThemeIn(AppConfigDir(), "Broken"); err == nil || !strings.Contains(err.Error(), "Broken") {
+		t.Fatalf("ResolveTerminalThemeIn(AppConfigDir(), Broken) = %v, want own theme parse error", err)
 	}
 }
 
 func TestThemeNamesIncludesOwnAndGhosttyThemes(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	own := filepath.Join(xdg, "xtty", "themes")
+	own := filepath.Join(xdg, AppID, "themes")
 	ghostty := filepath.Join(xdg, "ghostty", "themes")
 	for _, dir := range []string{own, ghostty, filepath.Join(own, "subdir")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -211,15 +211,15 @@ func TestThemeNamesIncludesOwnAndGhosttyThemes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	names := ThemeNames()
+	names := ThemeNamesIn(AppConfigDir())
 	for _, name := range []string{"Dracula", "My XTTY Theme", "Ghostty Only", "Catppuccin Mocha"} {
 		if !slices.Contains(names, name) {
-			t.Errorf("ThemeNames() missing %q", name)
+			t.Errorf("ThemeNamesIn(AppConfigDir()) missing %q", name)
 		}
 	}
 	for _, bad := range []string{".hidden", "subdir"} {
 		if slices.Contains(names, bad) {
-			t.Errorf("ThemeNames() includes %q", bad)
+			t.Errorf("ThemeNamesIn(AppConfigDir()) includes %q", bad)
 		}
 	}
 	count := 0
@@ -244,12 +244,12 @@ func TestParseUnknownSettingFallsBackToDefaults(t *testing.T) {
 		"[appearance]\ntheme = \"dark\"\n[terminal]\ntheme = \"Dracula\"\n[nope]\nx = 1\n",
 		"not = [toml\n",
 	} {
-		c, err := Parse([]byte(body), "config.toml")
+		c, err := ParseIn([]byte(body), "config.toml", AppConfigDir())
 		if err == nil {
-			t.Fatalf("Parse(%q) succeeded", body)
+			t.Fatalf("ParseIn(%q) succeeded", body)
 		}
 		if !reflect.DeepEqual(c, Default()) {
-			t.Errorf("Parse(%q) config = %+v, want defaults on error", body, c)
+			t.Errorf("ParseIn(%q) config = %+v, want defaults on error", body, c)
 		}
 	}
 }
@@ -273,17 +273,17 @@ func TestTerminalThemeErrorsFallBackToDefaults(t *testing.T) {
 	}
 	for _, tc := range cases {
 		body := "[font]\nsize = 14\n[terminal]\ntheme = \"" + tc.spec + "\"\n"
-		c, err := Parse([]byte(body), "config.toml")
+		c, err := ParseIn([]byte(body), "config.toml", AppConfigDir())
 		if err == nil {
-			t.Fatalf("Parse(%q) accepted invalid theme", tc.spec)
+			t.Fatalf("ParseIn(%q) accepted invalid theme", tc.spec)
 		}
 		for _, want := range tc.want {
 			if !strings.Contains(err.Error(), want) {
-				t.Errorf("Parse(%q) error = %q, want %q", tc.spec, err, want)
+				t.Errorf("ParseIn(%q) error = %q, want %q", tc.spec, err, want)
 			}
 		}
 		if !reflect.DeepEqual(c, Default()) {
-			t.Errorf("Parse(%q) config = %+v, want defaults on invalid setting", tc.spec, c)
+			t.Errorf("ParseIn(%q) config = %+v, want defaults on invalid setting", tc.spec, c)
 		}
 	}
 }

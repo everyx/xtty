@@ -215,7 +215,7 @@ func TestTerminalThemeMaterialTint(t *testing.T) {
 	if viewLight, viewDark := panelTheme(t, a.ws, "term-1", cfg); viewLight != light || viewDark != dark {
 		t.Fatalf("material pane palette = %p/%p, want tinted %p/%p", viewLight, viewDark, light, dark)
 	}
-	freshLight, freshDark, err := config.ResolveTerminalTheme("Dracula")
+	freshLight, freshDark, err := config.ResolveTerminalThemeIn(config.AppConfigDir(), "Dracula")
 	if err != nil || freshLight.Background != core.RGB(0x282a36) || freshDark != freshLight {
 		t.Fatalf("material tint mutated resolved theme: %+v / %+v, err %v", freshLight, freshDark, err)
 	}
@@ -312,7 +312,7 @@ func TestTerminalThemeInvalidReloadKeepsLastGood(t *testing.T) {
 	cfg.Terminal.Theme = "Dracula"
 	app, a := start(t, cfg)
 	app.Settle()
-	bad, err := config.Parse([]byte("[terminal]\ntheme = \"No Such Theme\"\n"), "config.toml")
+	bad, err := config.ParseIn([]byte("[terminal]\ntheme = \"No Such Theme\"\n"), "config.toml", config.AppConfigDir())
 	if err == nil {
 		t.Fatal("invalid config parsed")
 	}
@@ -331,7 +331,7 @@ func TestTerminalThemeInvalidReloadKeepsLastGood(t *testing.T) {
 }
 
 func TestTerminalThemeInvalidStartupUsesDefaults(t *testing.T) {
-	bad, err := config.Parse([]byte("[appearance]\ntheme = \"dark\"\n[terminal]\ntheme = \"No Such Theme\"\n"), "config.toml")
+	bad, err := config.ParseIn([]byte("[appearance]\ntheme = \"dark\"\n[terminal]\ntheme = \"No Such Theme\"\n"), "config.toml", config.AppConfigDir())
 	if err == nil {
 		t.Fatal("invalid startup config parsed")
 	}
@@ -352,14 +352,15 @@ func TestTerminalThemeConfigWatchReloadsOnGraph(t *testing.T) {
 	cfg := config.Default()
 	app, a := start(t, cfg)
 	app.Settle()
-	path, err := config.Path()
-	if err != nil {
-		t.Fatal(err)
+	dir := a.configDir
+	if dir == "" {
+		t.Fatal("app has no config directory")
 	}
+	path := config.PathIn(dir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	watch := config.Watch(path, 10*time.Millisecond, a.ReloadAsync)
+	watch := config.WatchIn(dir, 10*time.Millisecond, a.ReloadAsync)
 	defer watch.Stop()
 	body := "[terminal]\ntheme = \"Dracula\"\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -370,5 +371,54 @@ func TestTerminalThemeConfigWatchReloadsOnGraph(t *testing.T) {
 	light, dark := panelTheme(t, a.ws, "term-1", a.cfg.Get())
 	if light == nil || dark != light || light.Background != core.RGB(0x282a36) {
 		t.Fatalf("watch-reloaded pane palette = %+v / %+v, want Dracula", light, dark)
+	}
+}
+
+func TestAppUsesInjectedConfigDirForThemes(t *testing.T) {
+	// The AppDirs directory (from XDG_CONFIG_HOME) holds a different palette
+	// under the same name; the injected directory must win.
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("HOME", t.TempDir())
+	envThemes := filepath.Join(xdg, config.AppID, "themes")
+	if err := os.MkdirAll(envThemes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "background = #203040\nforeground = #a0b0c0\n"
+	if err := os.WriteFile(filepath.Join(envThemes, "InjectedAppTheme"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	injected := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(injected, "themes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body = "background = #102030\nforeground = #a0b0c0\n"
+	if err := os.WriteFile(filepath.Join(injected, "themes", "InjectedAppTheme"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Terminal.Theme = "InjectedAppTheme"
+	a := NewWithConfigDir(cfg, injected)
+	if a.configDir != injected {
+		t.Fatalf("configDir = %q, want injected %q", a.configDir, injected)
+	}
+	if light := a.paletteSet().light; light == nil || light.Background != core.RGB(0x102030) {
+		t.Fatalf("injected-dir palette = %+v, want #102030 from injected dir, not AppDirs dir", light)
+	}
+
+	// Reloads keep resolving against the injected dir.
+	a.SetConfig(cfg)
+	if light := a.paletteSet().light; light == nil || light.Background != core.RGB(0x102030) {
+		t.Fatalf("palette after SetConfig = %+v, want injected #102030", light)
+	}
+
+	// New without injection falls back to the scope-free AppDirs directory.
+	b := New(cfg)
+	if b.configDir != config.AppConfigDir() {
+		t.Fatalf("New configDir = %q, want AppConfigDir %q", b.configDir, config.AppConfigDir())
+	}
+	if light := b.paletteSet().light; light == nil || light.Background != core.RGB(0x203040) {
+		t.Fatalf("fallback palette = %+v, want #203040 from AppDirs dir", light)
 	}
 }

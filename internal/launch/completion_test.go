@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"xtty/internal/config"
 )
 
 func TestCommandFlags(t *testing.T) {
@@ -142,7 +144,7 @@ func TestHandleCLIListThemes(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	for _, path := range []string{
-		filepath.Join(xdg, "xtty", "themes", "My Test Theme"),
+		filepath.Join(xdg, config.AppID, "themes", "My Test Theme"),
 		filepath.Join(xdg, "ghostty", "themes", "Ghostty Theme"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -381,5 +383,71 @@ func TestDynamicCompletion(t *testing.T) {
 				t.Errorf("%q completions = %q, missing %q", tc.args, res.items, want)
 			}
 		}
+	}
+}
+
+// --list-themes reads themes from config.AppConfigDir()/themes only; a
+// theme under the pre-app-id directory is neither listed nor copied.
+func TestHandleCLIListThemesUsesAppConfigDir(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("HOME", t.TempDir())
+	writeListTheme := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("background = #102030\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeListTheme(filepath.Join(xdg, config.AppID, "themes", "AppConfig Theme"))
+	writeListTheme(filepath.Join(xdg, "xtty", "themes", "Old Path Theme"))
+	var out, errOut bytes.Buffer
+	handled, err := HandleCLI([]string{"--list-themes"}, &out, &errOut)
+	if !handled || err != nil {
+		t.Fatalf("HandleCLI(--list-themes) handled=%v err=%v stderr=%q", handled, err, errOut.String())
+	}
+	if !strings.Contains(out.String(), "AppConfig Theme\n") {
+		t.Errorf("--list-themes output missing theme from AppConfigDir:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "Old Path Theme") {
+		t.Errorf("--list-themes output includes theme from the pre-app-id dir:\n%s", out.String())
+	}
+	copied := filepath.Join(config.AppConfigDir(), "themes", "Old Path Theme")
+	if _, err := os.Stat(copied); !os.IsNotExist(err) {
+		t.Errorf("--list-themes copied a pre-app-id theme to %q (stat err = %v)", copied, err)
+	}
+}
+
+func TestDynamicCompletionHomeBackslash(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	if err := os.MkdirAll(filepath.Join(home, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A backslash later in the path is a literal character (matching
+	// pathx.ExpandHome), so this is one entry named `lit\eral`.
+	if err := os.MkdirAll(filepath.Join(home, `lit\eral`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	res := runComplete(t, "--working-directory", `~\su`)
+	if len(res.items) != 1 || res.items[0] != `~\subdir/` {
+		t.Errorf(`~\su completion = %q, want [~\subdir/]`, res.items)
+	}
+	for _, tc := range []struct{ in, want string }{
+		{`~\/su`, `~\/subdir/`},
+		{`~/lit\e`, `~/lit\eral/`},
+		{`~\lit\e`, `~\lit\eral/`},
+	} {
+		res := runComplete(t, "--working-directory", tc.in)
+		if len(res.items) != 1 || res.items[0] != tc.want {
+			t.Errorf("%q completion = %q, want [%q]", tc.in, res.items, tc.want)
+		}
+	}
+	res = runComplete(t, "--working-directory", "~")
+	if len(res.items) != 1 || res.items[0] != "~/" {
+		t.Errorf("~ completion = %q, want [~/]", res.items)
 	}
 }

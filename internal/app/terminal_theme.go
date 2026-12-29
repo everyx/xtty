@@ -18,11 +18,17 @@ type terminalPalettes struct {
 	materialLight, materialDark *terminal.Theme
 }
 
-// resolveTerminalPalettes resolves both halves before accepting either. A nil
+// resolveTerminalPalettes resolves spec against the scope-free app config
+// directory; resolveTerminalPalettesIn is the injected-dir form the app uses.
+func resolveTerminalPalettes(spec string) (terminalPalettes, error) {
+	return resolveTerminalPalettesIn(spec, config.AppConfigDir())
+}
+
+// resolveTerminalPalettesIn resolves both halves before accepting either. A nil
 // light/dark pair keeps NSGo's bundled VS Code pair; its material-tinted copy
 // is still prepared from those defaults.
-func resolveTerminalPalettes(spec string) (terminalPalettes, error) {
-	light, dark, err := config.ResolveTerminalTheme(spec)
+func resolveTerminalPalettesIn(spec, dir string) (terminalPalettes, error) {
+	light, dark, err := config.ResolveTerminalThemeIn(dir, spec)
 	if err != nil {
 		return terminalPalettes{}, err
 	}

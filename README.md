@@ -30,7 +30,7 @@ What works today:
 - **Search** the screen and scrollback from the tab bar's search button or `Ctrl+Shift+F`, with a live match count.
 - **Your language**: the interface follows the system locale, English or Simplified Chinese.
 - **Focus by dimming**: in a split, the unfocused panes dim to 70% instead of getting a border; a lone pane is never dimmed.
-- **Configuration file**: hand-edit `~/.config/xtty/config.toml` — it is written with comments on first run and hot-reloads as you save. There is no settings UI yet; the config surface is still moving.
+- **Configuration file**: hand-edit `~/.config/io.github.everyx.xtty/config.toml` (on Linux; see Configuration below for $XDG_CONFIG_HOME and other platforms) — it is written with comments on first run and hot-reloads as you save. There is no settings UI yet; the config surface is still moving.
 - **Multiple windows**, each with its own tabs and splits. `F11` toggles native fullscreen for the focused window; the sidebar hides in fullscreen and returns to its previous expanded or collapsed state when leaving it.
 - **Notifications**: programs can raise desktop notifications with OSC 9 and OSC 777.
 - **Desktop launch integration**: the `.deb` and Arch packages advertise `X-TerminalArgExec`, `X-TerminalArgDir` and `X-TerminalArgHold` for `xdg-terminal-exec`, and `Implements=org.freedesktop.Terminal1` with `DBusActivatable=true` plus the D-Bus activation service for Terminal Intent (`org.freedesktop.Terminal1.LaunchCommand`). The AppImage keeps its Exec desktop launch and the `X-TerminalArg*` keys, since an AppImage cannot install a host D-Bus activation service.
@@ -69,7 +69,7 @@ xtty [--working-directory DIR | -d DIR] [--new-tab | --new-window] [--hold] [-e 
 
 `-e COMMAND [ARG...]` (or `-- COMMAND [ARG...]`) runs that program in the new terminal instead of the configured shell, with the command's arguments passed through unchanged. The executable is resolved to an absolute path in the launching process (relative paths against `DIR` when given) and validated there, so a missing command fails before a window opens even when the running instance has a different `PATH` or working directory; `--hold` keeps the terminal's last screen after the program exits. The generated desktop entry advertises `X-TerminalArgExec`, `X-TerminalArgDir` and `X-TerminalArgHold`, so `xdg-terminal-exec` can select xTTY for `Terminal=true` applications such as htop.
 
-`--list-themes` prints every available theme name (the bundled themes, files under `$XDG_CONFIG_HOME/xtty/themes`, and Ghostty's user themes), one per line, and exits without opening a window. It cannot be combined with the launch flags.
+`--list-themes` prints every available theme name (the bundled themes, files under `$XDG_CONFIG_HOME/io.github.everyx.xtty/themes`, and Ghostty's user themes), one per line, and exits without opening a window. It cannot be combined with the launch flags.
 
 Shell completions are generated on demand and installed by the Linux packages:
 
@@ -85,7 +85,9 @@ For Nautilus's "Open in Terminal" action, set `nautilus-open-any-terminal`'s cus
 
 ## Configuration
 
-The file is `~/.config/xtty/config.toml` (or `$XDG_CONFIG_HOME/xtty/config.toml`). It is written with every setting at its default and a comment beside each, and edits reload live.
+The file is `~/.config/io.github.everyx.xtty/config.toml` (or `$XDG_CONFIG_HOME/io.github.everyx.xtty/config.toml` when `XDG_CONFIG_HOME` is set). It is written with every setting at its default and a comment beside each, and edits reload live.
+
+The old `~/.config/xtty` path is no longer read (a breaking change in this 0.x release, with no automatic migration).
 
 ```toml
 [appearance]
@@ -105,7 +107,7 @@ cursor_style = "block"  # "block", "bar" or "underline"
 theme = ""              # "" keeps VS Code pair; theme name; or "light:Name,dark:Name"
 ```
 
-`appearance.theme` sets the app's light or dark appearance, following the desktop when empty. `terminal.theme` chooses the terminal palette separately: empty keeps the bundled VS Code dark/light pair; a theme name (or absolute theme file path) applies to both appearances; `light:Name,dark:Name` picks by the effective light or dark appearance. Themes in `$XDG_CONFIG_HOME/xtty/themes` (`~/.config/xtty/themes` by default) take precedence, then Ghostty's user themes under `$XDG_CONFIG_HOME/ghostty/themes`, then the bundled themes; absolute theme file paths and a leading `~/` work too. `xtty --list-themes` lists the names, and `ghostty +list-themes` does too when Ghostty is installed. Only the terminal colors come from the theme; app chrome still follows the desktop accent and appearance, and window material tints the selected background. An unknown or invalid theme is reported as a config error: startup uses the defaults, and a live reload keeps the last good settings.
+`appearance.theme` sets the app's light or dark appearance, following the desktop when empty. `terminal.theme` chooses the terminal palette separately: empty keeps the bundled VS Code dark/light pair; a theme name (or absolute theme file path) applies to both appearances; `light:Name,dark:Name` picks by the effective light or dark appearance. Themes in `$XDG_CONFIG_HOME/io.github.everyx.xtty/themes` (`~/.config/io.github.everyx.xtty/themes` by default) take precedence, then Ghostty's user themes under `$XDG_CONFIG_HOME/ghostty/themes`, then the bundled themes; absolute theme file paths and a leading `~/` work too. `xtty --list-themes` lists the names, and `ghostty +list-themes` does too when Ghostty is installed. Only the terminal colors come from the theme; app chrome still follows the desktop accent and appearance, and window material tints the selected background. An unknown or invalid theme is reported as a config error: startup uses the defaults, and a live reload keeps the last good settings.
 
 Missing glyphs fall back through fontconfig on their own: you only name the main family.
 
