@@ -63,6 +63,7 @@ func TestSizes(t *testing.T) {
 		"Icon":           {Icon, 16.25},
 		"TabRowHeight":   {TabRowHeight, 36},
 		"TitleBarHeight": {TitleBarHeight, 40},
+		"ResizeLine":     {ResizeLine, 2},
 	} {
 		if got.got != got.want {
 			t.Errorf("%s = %v, want %v", name, got.got, got.want)

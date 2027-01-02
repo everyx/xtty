@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -11,10 +12,10 @@ import (
 )
 
 // assertResizeLine checks the sidebar resize strip and its visual line in
-// the given state: 8pt strip with the col-resize cursor, 1pt line at the
-// strip's right edge with its transform origin there, accent fill, target
-// opacity and horizontal scale, and transition duration (zero for none).
-func assertResizeLine(t *testing.T, app *nsgotest.App, wantOpacity, wantScale float32, wantTransition time.Duration) {
+// the given state: 8pt strip with the col-resize cursor, an 8pt Canvas
+// drawing the 2pt accent line anchored to the strip's right edge, target
+// opacity with no transform, and an opacity-only transition (zero for none).
+func assertResizeLine(t *testing.T, app *nsgotest.App, wantOpacity float32, wantTransition time.Duration) {
 	t.Helper()
 	strip := app.Find("id:tab-bar-resize")
 	if strip == nil {
@@ -33,20 +34,29 @@ func assertResizeLine(t *testing.T, app *nsgotest.App, wantOpacity, wantScale fl
 	if line == nil {
 		t.Fatal("resize line missing")
 	}
-	if got := line.Frame.Size.Width; got != 1 {
-		t.Fatalf("resize line layout width = %v, want 1", got)
+	if line.Kind != nsgotest.KindCanvas || line.Drawing == nil {
+		t.Fatalf("resize line = kind %v drawing nil=%v, want a drawn Canvas", line.Kind, line.Drawing == nil)
 	}
-	if got := line.Style.Background; got == core.Transparent || uint32(got)&0xff == 0 {
-		t.Fatalf("resize line background = %#x, want the accent", got)
+	if got := line.Style.Background; got != 0 {
+		// A Canvas draws its own line; it must not also fill a layout background.
+		t.Fatalf("resize line background = %#x, want none", got)
+	}
+	if got := line.Props.PointerEvents; got != core.PointerEventsNone {
+		t.Fatalf("resize line pointer events = %v, want none", got)
+	}
+	if !line.Props.ElementsHidden {
+		t.Fatal("resize line is not hidden from accessibility")
+	}
+	stripFrame := strip.WindowFrame()
+	lineFrame := line.WindowFrame()
+	if lineFrame.Origin != stripFrame.Origin || lineFrame.Size != stripFrame.Size {
+		t.Fatalf("resize line frame = %v, want the strip frame %v", lineFrame, stripFrame)
 	}
 	if got := line.Style.Opacity; absf(got-wantOpacity) > 0.01 {
 		t.Fatalf("resize line opacity = %v, want ~%v", got, wantOpacity)
 	}
-	if got := line.Style.Transform.ScaleX; absf(got-wantScale) > 0.001 {
-		t.Fatalf("resize line ScaleX = %v, want %v", got, wantScale)
-	}
-	if origin := line.Style.Origin; absf(float32(origin.X)-0.5) > 0.01 || absf(float32(origin.Y)) > 0.01 {
-		t.Fatalf("resize line transform origin = %+v, want right edge (0.5, 0)", origin)
+	if line.Style.Transform != (core.Transform{}) {
+		t.Fatalf("resize line transform = %+v, want none", line.Style.Transform)
 	}
 	tr := line.Style.Transition
 	if tr.Duration != wantTransition {
@@ -60,48 +70,61 @@ func assertResizeLine(t *testing.T, app *nsgotest.App, wantOpacity, wantScale fl
 		if tr.Easing != design.EaseEnter {
 			t.Fatalf("resize line transition easing = %+v, want %+v", tr.Easing, design.EaseEnter)
 		}
-		if tr.Properties != core.TransitionOpacity|core.TransitionTransform {
-			t.Fatalf("resize line transition properties = %v, want opacity|transform", tr.Properties)
+		if tr.Properties != core.TransitionOpacity {
+			t.Fatalf("resize line transition properties = %v, want opacity only", tr.Properties)
 		}
-		if tr.Properties&core.TransitionLayout != 0 || tr.Properties&(core.TransitionBackground|core.TransitionBorder) != 0 {
-			t.Fatalf("resize line transition properties = %v, want no layout/background/border", tr.Properties)
+		if tr.Properties&(core.TransitionTransform|core.TransitionLayout|core.TransitionBackground|core.TransitionBorder) != 0 {
+			t.Fatalf("resize line transition properties = %v, want no transform/layout/background/border", tr.Properties)
 		}
+	}
+	if got := canvasFillColor(t, line); got == core.Transparent || got == 0 {
+		t.Fatalf("resize line fill = %#x, want the accent", got)
+	}
+	rects := canvasFillRects(t, line)
+	if len(rects) != 1 {
+		t.Fatalf("resize line recorded %d rects, want 1", len(rects))
+	}
+	rect := rects[0]
+	thickness := float32(design.ResizeLine)
+	if absf(rect.W-thickness) > 0.001 {
+		t.Fatalf("resize line rect width = %v, want %v", rect.W, thickness)
+	}
+	if absf(rect.X+rect.W-float32(lineFrame.Size.Width)) > 0.001 {
+		t.Fatalf("resize line rect right edge = %v, want %v", rect.X+rect.W, lineFrame.Size.Width)
+	}
+	if absf(rect.Y) > 0.001 || absf(rect.H-float32(lineFrame.Size.Height)) > 0.001 {
+		t.Fatalf("resize line rect = %+v, want y=0 height=%v", rect, lineFrame.Size.Height)
 	}
 }
 
 // TestSidebarResizeHoverAndDragFeedback checks the sidebar resize strip
-// line follows hover, drag and release: transparent at rest, accent at
-// ~0.55 opacity on hover, full accent at 2x scale while dragging, and back
-// to hover after releasing on the strip.
+// line follows hover, drag and release: invisible at rest, ~0.55 opacity
+// on hover, full opacity while dragging, and back to hover after releasing
+// on the strip, always at the fixed 2pt logical width.
 func TestSidebarResizeHoverAndDragFeedback(t *testing.T) {
 	app, a := start(t, quietConfig())
 	app.Settle()
 	if a.ws.barHandleHover.Get() || a.ws.barDragging.Get() {
 		t.Fatalf("initial hover=%v dragging=%v, want both false", a.ws.barHandleHover.Get(), a.ws.barDragging.Get())
 	}
-	assertResizeLine(t, app, 0, 1, design.MotionFast)
+	assertResizeLine(t, app, 0, design.MotionFast)
 
-	// Hover: accent at ~0.55 opacity, unscaled, 1pt wide, right edge at
-	// the strip's right edge.
+	// Hover: ~0.55 opacity at the fixed 2pt width, right edge at the
+	// strip's right edge.
 	app.HoverAt("id:tab-bar-resize", core.Point{X: 4, Y: 100})
 	app.Settle()
 	if !a.ws.barHandleHover.Get() || a.ws.barDragging.Get() {
 		t.Fatalf("after hover: hover=%v dragging=%v, want true/false", a.ws.barHandleHover.Get(), a.ws.barDragging.Get())
 	}
-	assertResizeLine(t, app, 0.55, 1, design.MotionFast)
-	strip := app.Find("id:tab-bar-resize").WindowFrame()
-	line := app.Find("id:tab-bar-resize-line").WindowFrame()
-	if line.Origin.X+line.Size.Width != strip.Origin.X+strip.Size.Width {
-		t.Fatalf("resize line right edge = %v, strip right edge = %v", line.Origin.X+line.Size.Width, strip.Origin.X+strip.Size.Width)
-	}
+	assertResizeLine(t, app, 0.55, design.MotionFast)
 
-	// Press: dragging at full accent and 2x horizontal scale.
+	// Press: dragging at full opacity and the same fixed 2pt width.
 	app.MouseDownAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
 	app.Settle()
 	if !a.ws.barDragging.Get() {
 		t.Fatal("after mouse down: barDragging = false, want true")
 	}
-	assertResizeLine(t, app, 1, 2, design.MotionFast)
+	assertResizeLine(t, app, 1, design.MotionFast)
 
 	// Release on the strip: dragging ends, hover stays and the line returns
 	// to the hover style.
@@ -113,14 +136,14 @@ func TestSidebarResizeHoverAndDragFeedback(t *testing.T) {
 	if !a.ws.barHandleHover.Get() {
 		t.Fatal("after mouse up: barHandleHover = false, want true")
 	}
-	assertResizeLine(t, app, 0.55, 1, design.MotionFast)
+	assertResizeLine(t, app, 0.55, design.MotionFast)
 
 	app.HoverOut()
 	app.Settle()
 	if a.ws.barHandleHover.Get() {
 		t.Fatal("after HoverOut: barHandleHover = true, want false")
 	}
-	assertResizeLine(t, app, 0, 1, design.MotionFast)
+	assertResizeLine(t, app, 0, design.MotionFast)
 }
 
 // TestSidebarResizeOffStripReleaseClearsDrag checks a drag started on the
@@ -145,7 +168,7 @@ func TestSidebarResizeOffStripReleaseClearsDrag(t *testing.T) {
 	if a.ws.barHandleHover.Get() {
 		t.Fatal("mid-drag over terminal: barHandleHover = true, want false")
 	}
-	assertResizeLine(t, app, 1, 2, design.MotionFast)
+	assertResizeLine(t, app, 1, design.MotionFast)
 
 	app.MouseUpAt("id:terminal-area", core.Point{X: 84, Y: 100}, core.MouseButtonLeft)
 	app.Settle()
@@ -158,11 +181,11 @@ func TestSidebarResizeOffStripReleaseClearsDrag(t *testing.T) {
 	if got := a.ws.barWidthSig.Get(); got != tabBarWidth+88 {
 		t.Fatalf("after off-strip release width = %v, want %v", got, core.Points(tabBarWidth)+88)
 	}
-	assertResizeLine(t, app, 0, 1, design.MotionFast)
+	assertResizeLine(t, app, 0, design.MotionFast)
 	line := app.Find("id:tab-bar-resize-line")
 	wantAccent := a.ws.scope.ResolveColor(a.ws.scope.Palette().Accent)
-	if got := a.ws.scope.ResolveColor(line.Style.Background); got != wantAccent {
-		t.Fatalf("resize line background = %#x, want palette accent %#x", got, wantAccent)
+	if got := canvasFillColor(t, line); got != wantAccent {
+		t.Fatalf("resize line fill = %#x, want palette accent %#x", got, wantAccent)
 	}
 }
 
@@ -178,14 +201,14 @@ func TestSidebarResizeHoverOutClearsDrag(t *testing.T) {
 	if !a.ws.barHandleHover.Get() || !a.ws.barDragging.Get() {
 		t.Fatalf("before HoverOut: hover=%v dragging=%v, want both true", a.ws.barHandleHover.Get(), a.ws.barDragging.Get())
 	}
-	assertResizeLine(t, app, 1, 2, design.MotionFast)
+	assertResizeLine(t, app, 1, design.MotionFast)
 
 	app.HoverOut()
 	app.Settle()
 	if a.ws.barHandleHover.Get() || a.ws.barDragging.Get() {
 		t.Fatalf("after HoverOut: hover=%v dragging=%v, want both false", a.ws.barHandleHover.Get(), a.ws.barDragging.Get())
 	}
-	assertResizeLine(t, app, 0, 1, design.MotionFast)
+	assertResizeLine(t, app, 0, design.MotionFast)
 
 	// Releasing the held button afterwards and moving over the terminal no
 	// longer resizes the bar.
@@ -215,7 +238,7 @@ func TestSidebarResizeDoubleClickReset(t *testing.T) {
 
 	app.HoverAt("id:tab-bar-resize", core.Point{X: 4, Y: 100})
 	app.Settle()
-	assertResizeLine(t, app, 0.55, 1, design.MotionFast)
+	assertResizeLine(t, app, 0.55, design.MotionFast)
 
 	// First click.
 	app.MouseDownAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
@@ -224,7 +247,7 @@ func TestSidebarResizeDoubleClickReset(t *testing.T) {
 	if a.ws.barDragging.Get() || !a.ws.barHandleHover.Get() {
 		t.Fatalf("after first click: hover=%v dragging=%v, want true/false", a.ws.barHandleHover.Get(), a.ws.barDragging.Get())
 	}
-	assertResizeLine(t, app, 0.55, 1, design.MotionFast)
+	assertResizeLine(t, app, 0.55, design.MotionFast)
 
 	// Second click: resets the width in the double-click branch and never
 	// enters dragging.
@@ -239,13 +262,13 @@ func TestSidebarResizeDoubleClickReset(t *testing.T) {
 	if !a.ws.barHandleHover.Get() {
 		t.Fatal("double-click reset cleared hover")
 	}
-	assertResizeLine(t, app, 0.55, 1, design.MotionFast)
+	assertResizeLine(t, app, 0.55, design.MotionFast)
 	app.MouseUpAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
 	app.Settle()
 	if a.ws.barDragging.Get() || !a.ws.barHandleHover.Get() {
 		t.Fatalf("after double click: hover=%v dragging=%v, want true/false", a.ws.barHandleHover.Get(), a.ws.barDragging.Get())
 	}
-	assertResizeLine(t, app, 0.55, 1, design.MotionFast)
+	assertResizeLine(t, app, 0.55, design.MotionFast)
 	if got := a.ws.hudText.Get(); got != "" {
 		t.Fatalf("sidebar reset flashed size HUD %q, want none", got)
 	}
@@ -260,21 +283,72 @@ func TestSidebarResizeFeedbackReducedMotion(t *testing.T) {
 	app, a := start(t, quietConfig(), nsgotest.Environment(core.Environment{
 		Idiom: core.IdiomDesktop, ReduceMotion: true}))
 	app.Settle()
-	assertResizeLine(t, app, 0, 1, 0)
+	assertResizeLine(t, app, 0, 0)
 
 	app.HoverAt("id:tab-bar-resize", core.Point{X: 4, Y: 100})
 	app.Settle()
-	assertResizeLine(t, app, 0.55, 1, 0)
+	assertResizeLine(t, app, 0.55, 0)
 
 	app.MouseDownAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
 	app.Settle()
 	if !a.ws.barDragging.Get() {
 		t.Fatal("reduced motion drag: barDragging = false, want true")
 	}
-	assertResizeLine(t, app, 1, 2, 0)
+	assertResizeLine(t, app, 1, 0)
 	app.MouseUpAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
 	app.Settle()
-	assertResizeLine(t, app, 0.55, 1, 0)
+	assertResizeLine(t, app, 0.55, 0)
+}
+
+// TestResizeLineThicknessAcrossPixelRatios checks the sidebar line and both
+// split divider axes keep their exact 2pt logical thickness at fractional
+// display scales: the Canvas Draw rects stay 2pt in logical points, no
+// transform or width feedback is applied, and the sidebar rect stays
+// right-anchored inside its 8pt Canvas.
+func TestResizeLineThicknessAcrossPixelRatios(t *testing.T) {
+	for _, ratio := range []float32{1.25, 1.5} {
+		t.Run(fmt.Sprintf("%gx", ratio), func(t *testing.T) {
+			app, a := start(t, quietConfig(), nsgotest.Environment(core.Environment{
+				Idiom: core.IdiomDesktop, CanStartDrag: true, PixelRatio: ratio}))
+			app.Settle()
+			assertResizeLine(t, app, 0, design.MotionFast)
+
+			app.HoverAt("id:tab-bar-resize", core.Point{X: 4, Y: 100})
+			app.Settle()
+			assertResizeLine(t, app, 0.55, design.MotionFast)
+
+			app.MouseDownAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
+			app.Settle()
+			assertResizeLine(t, app, 1, design.MotionFast)
+			app.MouseUpAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
+			app.Settle()
+
+			// Split right, then split the active pane below: one vertical
+			// line (width 2) and one horizontal line (height 2).
+			a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, true) })
+			app.Settle()
+			a.ws.scope.Post(func() { a.split(a.ws.scope, a.ws, false) })
+			app.Settle()
+			handles := dividerHandles(app)
+			if len(handles) != 2 {
+				t.Fatalf("mixed splits show %d handles, want 2", len(handles))
+			}
+			accent := a.ws.scope.ResolveColor(a.ws.scope.Palette().Accent)
+			var verticalSeen, horizontalSeen bool
+			for i, h := range handles {
+				vertical := h.WindowFrame().Size.Height > h.WindowFrame().Size.Width
+				if vertical {
+					verticalSeen = true
+				} else {
+					horizontalSeen = true
+				}
+				assertDividerLineWithin(t, app, i, 0, accent, vertical, design.MotionFast, 0.5)
+			}
+			if !verticalSeen || !horizontalSeen {
+				t.Fatalf("split handles = vertical:%v horizontal:%v, want both axes", verticalSeen, horizontalSeen)
+			}
+		})
+	}
 }
 
 // TestSidebarResizeFullscreenCleanupClearsState checks fullscreen entry
@@ -293,6 +367,6 @@ func TestSidebarResizeFullscreenCleanupClearsState(t *testing.T) {
 	if a.ws.barHandleHover.Get() || a.ws.barDragging.Get() {
 		t.Fatalf("after fullscreen cleanup: hover=%v dragging=%v, want both false", a.ws.barHandleHover.Get(), a.ws.barDragging.Get())
 	}
-	assertResizeLine(t, app, 0, 1, design.MotionFast)
+	assertResizeLine(t, app, 0, design.MotionFast)
 	app.MouseUpAt("id:tab-bar-resize", core.Point{X: 4, Y: 100}, core.MouseButtonLeft)
 }

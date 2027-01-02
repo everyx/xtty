@@ -1481,26 +1481,50 @@ func (t *Tab) node(cx *core.Scope, w *Workspace, c config.Config) core.Node {
 			// them per split, so it takes no room and shows nothing.
 			TabBarStyleFunc: func() core.Style { return core.Style{Display: core.DisplayNone} },
 			// The panes are cards on one background: the gap between them is
-			// the divider, so at rest the handle's 1pt line draws nothing
-			// and only the pointer's state lights it. The dock owns the
-			// line's width and reports each handle's own state, so
-			// dragging stays lit after the pointer leaves the 3pt band
-			// and never lights a sibling; only the fill changes, never
-			// the thickness. The transition rides every state, so
-			// leaving a state animates too, and it is zero under reduced
-			// motion.
+			// the divider, so at rest the handle's 2pt line is invisible
+			// and only the pointer's state lights it. The line is drawn on
+			// a Canvas at an exact logical width so fractional display
+			// scaling cannot alternate its thickness through layout
+			// rounding. The dock reports each handle's own state, so
+			// dragging stays lit after the pointer leaves the 3pt band and
+			// never lights a sibling; only opacity changes, never the
+			// thickness. The transition rides every state, so leaving a
+			// state animates too, and it is zero under reduced motion.
 			HandleStyleOf: func(h dock.Handle) core.Style {
 				if !split {
 					return core.Style{}
 				}
-				bg := core.Transparent
+				opacity := float32(0)
 				switch h.State {
 				case base.HandleHovered:
-					bg = tint(cx.Palette().Accent, 0.55)
+					opacity = 0.55
 				case base.HandlePressed, base.HandleDragging:
-					bg = tint(cx.Palette().Accent, 1)
+					opacity = 1
 				}
-				return core.Style{Background: bg, Transition: design.AppStateTransition(cx)}
+				return core.Style{Background: core.Transparent, Opacity: core.Alpha(opacity),
+					Transition: design.AppFade(cx, design.MotionFast)}
+			},
+			RenderHandle: func(_ *core.Scope, h dock.Handle) core.Node {
+				thickness := float32(design.ResizeLine)
+				inset := core.Pt(-design.ResizeLine)
+				if h.Axis == base.Horizontal {
+					return core.Canvas{
+						Style: core.Style{Position: core.Absolute, Left: inset, Right: inset, Top: core.Pt(0), Bottom: core.Pt(0),
+							PointerEvents: core.PointerEventsNone},
+						ElementsHidden: true,
+						Draw: func(d *core.Drawing, size core.Size) {
+							d.SetFillColor(core.ColorAccent).FillRect((float32(size.Width)-thickness)/2, 0, thickness, float32(size.Height))
+						},
+					}
+				}
+				return core.Canvas{
+					Style: core.Style{Position: core.Absolute, Top: inset, Bottom: inset, Left: core.Pt(0), Right: core.Pt(0),
+						PointerEvents: core.PointerEventsNone},
+					ElementsHidden: true,
+					Draw: func(d *core.Drawing, size core.Size) {
+						d.SetFillColor(core.ColorAccent).FillRect(0, (float32(size.Height)-thickness)/2, float32(size.Width), thickness)
+					},
+				}
 			},
 			// The card's fill and rim, only once there is a split: a single pane
 			// fills the window.
@@ -1740,6 +1764,9 @@ const (
 	tabBarMinWidth = 140
 	tabBarMaxWidth = 400
 	tabBarPadding  = 6
+	// resizeStripWidth is the sidebar resize strip's width; the controls
+	// row keeps its part past the bar's padding clear of the hit area.
+	resizeStripWidth = 8
 	// The split geometry shares the sidebar's spacing (tabBarPadding)
 	// end to end: cards sit that far from the window edge and that far
 	// from each other, each card contributing half of the inter-card gap.
@@ -2052,7 +2079,10 @@ func (w *Workspace) tabBarControls(cx *core.Scope) core.Node {
 			w.app.newTabAfterActive(w)
 		}}
 	return core.View{TestID: "tab-bar-controls", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter,
-		Height: core.Pt(TitleBarHeight), Gap: 0, FlexShrink: core.Shrink(0), Width: core.Pct(100)},
+		Height: core.Pt(TitleBarHeight), Gap: 0, FlexShrink: core.Shrink(0), Width: core.Pct(100),
+		// Keep the buttons clear of the full-height resize strip at the
+		// sidebar's right edge.
+		Padding: core.Edges{Right: resizeStripWidth - tabBarPadding}},
 		Children: []core.Node{
 			core.View{Style: core.Style{Width: core.Pt(core.Points(left)), FlexShrink: core.Shrink(0)}},
 			name,
@@ -2098,35 +2128,31 @@ func (w *Workspace) setBarWidth(width core.Points) {
 
 // barResizeHandle is the sidebar's right-edge drag strip: dragging it
 // resizes the bar live (the root view tracks the pointer), and a double
-// click puts the default width back. The strip starts below the
-// controls row: full-height, it would cover the new-tab button's right
-// edge (the last child wins hit-testing), so pressing the plus there
-// started a sidebar resize instead of a new tab.
+// click puts the default width back. It spans the sidebar's full height;
+// the controls row reserves the strip's overlap on the right so the
+// new-tab button never sits under the hit area.
 func (w *Workspace) barResizeHandle(cx *core.Scope) core.Node {
-	line := core.View{TestID: "tab-bar-resize-line",
+	line := core.Canvas{TestID: "tab-bar-resize-line", ElementsHidden: true,
+		Draw: func(d *core.Drawing, size core.Size) {
+			thickness := float32(design.ResizeLine)
+			d.SetFillColor(core.ColorAccent).FillRect(float32(size.Width)-thickness, 0, thickness, float32(size.Height))
+		},
 		StyleFunc: func() core.Style {
 			hover := w.barHandleHover.Get()
 			dragging := w.barDragging.Get()
 			opacity := float32(0)
-			scaleX := float32(1)
 			switch {
 			case dragging:
-				opacity, scaleX = 1, 2
+				opacity = 1
 			case hover:
 				opacity = 0.55
 			}
-			transition := core.Transition{Duration: design.MotionFast, Easing: design.EaseEnter,
-				Properties: core.TransitionOpacity | core.TransitionTransform}
-			if cx.Env().ReduceMotion() {
-				transition = core.Transition{}
-			}
-			return core.Style{Position: core.Absolute, Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0),
-				Width: core.Pt(1), PointerEvents: core.PointerEventsNone, Background: cx.Palette().Accent,
-				Opacity: core.Alpha(opacity), Transform: core.Transform{ScaleX: scaleX},
-				TransformOrigin: core.ObjectPosition{X: core.PositionEnd, Y: core.PositionCenter}, Transition: transition}
+			return core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0),
+				PointerEvents: core.PointerEventsNone, Opacity: core.Alpha(opacity),
+				Transition: design.AppFade(cx, design.MotionFast)}
 		}}
 	return core.View{TestID: "tab-bar-resize", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
-		Style:        core.Style{Position: core.Absolute, Right: core.Pt(0), Top: core.Pt(TitleBarHeight), Bottom: core.Pt(0), Width: core.Pt(8), ZIndex: 10, Cursor: core.CursorColResize},
+		Style:        core.Style{Position: core.Absolute, Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0), Width: core.Pt(resizeStripWidth), ZIndex: 10, Cursor: core.CursorColResize},
 		OnMouseEnter: func(core.MouseEvent) { w.barHandleHover.Set(true) },
 		OnMouseLeave: func(core.MouseEvent) { w.barHandleHover.Set(false) },
 		OnMouseDown: func(ev core.MouseButtonEvent) {
