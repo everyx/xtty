@@ -2079,10 +2079,15 @@ func (w *Workspace) tabBarControls(cx *core.Scope) core.Node {
 			w.app.newTabAfterActive(w)
 		}}
 	return core.View{TestID: "tab-bar-controls", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter,
-		Height: core.Pt(TitleBarHeight), Gap: 0, FlexShrink: core.Shrink(0), Width: core.Pct(100),
-		// Keep the buttons clear of the full-height resize strip at the
-		// sidebar's right edge.
-		Padding: core.Edges{Right: resizeStripWidth - tabBarPadding}},
+		Height: core.Pt(TitleBarHeight), Gap: 0, FlexShrink: core.Shrink(0), Width: core.Pct(100)},
+		StyleFunc: func() core.Style {
+			// Keep the buttons clear of the full-height resize strip at the
+			// sidebar's right edge; the reveal has no strip to clear.
+			if w.barMode.Get() == sidebarFullscreenReveal {
+				return core.Style{}
+			}
+			return core.Style{Padding: core.Edges{Right: resizeStripWidth - tabBarPadding}}
+		},
 		Children: []core.Node{
 			core.View{Style: core.Style{Width: core.Pt(core.Points(left)), FlexShrink: core.Shrink(0)}},
 			name,

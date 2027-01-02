@@ -164,7 +164,7 @@ func (a *App) requestCloseTab(cx *core.Scope, w *Workspace, t *Tab) {
 // tab leaves the active one alone and only prunes the closed key from the
 // history, so it cannot be picked later.
 func (w *Workspace) closeTabNow(t *Tab) {
-	// A tab closed mid-drag (Ctrl+Shift+W) must not leave its drag
+	// A tab closed mid-drag (Mod+Shift+W) must not leave its drag
 	// session running or stale sibling geometry in the slot math.
 	w.forgetTabDrag(t)
 	tabs := w.tabs.Get()
