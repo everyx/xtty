@@ -1553,6 +1553,130 @@ func (t *Tab) node(cx *core.Scope, w *Workspace, c config.Config) core.Node {
 	})
 }
 
+// terminalPadding is the room around the terminal grid inside its view; the
+// window-corner border uses the same inset so the gap to the rounded window
+// contour matches the terminal's own padding.
+const terminalPadding core.Points = 2
+
+// terminalCornerSpec describes which corners of a pane get the rounded
+// border treatment and their radii. A split card has its own 8pt card corners
+// on all four corners; a single pane uses the window radius on the corners it
+// owns, leaving corners against the sidebar square.
+type terminalCornerSpec struct {
+	rounded bool
+	all     bool
+	outerR  core.Points
+	innerR  core.Points
+}
+
+func (w *Workspace) terminalCorners(cx *core.Scope, split bool) terminalCornerSpec {
+	if split {
+		return terminalCornerSpec{rounded: true, all: true, outerR: design.RadiusControl,
+			innerR: max(design.RadiusControl-terminalPadding, 0)}
+	}
+	if desktop.FullScreen(cx) || w.fullscreenActive.Get() || desktop.Maximized(cx) {
+		return terminalCornerSpec{}
+	}
+	return terminalCornerSpec{rounded: true, all: !w.sidebarOccupiesLayout(),
+		outerR: design.RadiusWindowFallback,
+		innerR: max(design.RadiusWindowFallback-terminalPadding, 0)}
+}
+
+func (w *Workspace) sidebarOccupiesLayout() bool {
+	switch w.barMode.Get() {
+	case sidebarFullscreenReveal:
+		return true
+	case sidebarRest:
+		return w.reveal.Get() > 0
+	default:
+		return false
+	}
+}
+
+// terminalOuterClip is the single pane's outer rounded shape on window
+// corners; split cards keep their own CornerRadius clip.
+func (w *Workspace) terminalOuterClip(cx *core.Scope) *core.ClipInset {
+	spec := w.terminalCorners(cx, false)
+	if !spec.rounded {
+		return nil
+	}
+	radii := core.Corners{TopRight: spec.outerR, BottomRight: spec.outerR}
+	if spec.all {
+		radii.TopLeft, radii.BottomLeft = spec.outerR, spec.outerR
+	}
+	return &core.ClipInset{Radii: radii}
+}
+
+// terminalInnerClip is the content shape inside the border-like terminal
+// background: inset by the terminal padding with concentric inner corners.
+func (w *Workspace) terminalInnerClip(cx *core.Scope, split bool) *core.ClipInset {
+	spec := w.terminalCorners(cx, split)
+	if !spec.rounded {
+		return nil
+	}
+	inset := core.Pt(terminalPadding)
+	radii := core.Corners{TopRight: spec.innerR, BottomRight: spec.innerR}
+	clip := core.ClipInset{Top: inset, Right: inset, Bottom: inset, Radii: radii}
+	if spec.all {
+		clip.Left = inset
+		clip.Radii.TopLeft, clip.Radii.BottomLeft = spec.innerR, spec.innerR
+	}
+	return &clip
+}
+
+// terminalBackground is the current terminal theme's background, tinted with
+// the window material like the terminal view itself.
+func (w *Workspace) terminalBackground(cx *core.Scope) core.Color {
+	light, dark := w.app.paletteSet().themes(cx)
+	if cx.Env().Dark() {
+		if dark != nil {
+			return dark.Background
+		}
+		return terminal.DarkTheme().Background
+	}
+	if light != nil {
+		return light.Background
+	}
+	return terminal.LightTheme().Background
+}
+
+// terminalBorder paints the terminal background in the band between the
+// rounded outer contour and the inset content shape, like a rounded box's
+// border. It lays out over the whole pane without moving the terminal.
+func (w *Workspace) terminalBorder(key string, split bool) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		spec := w.terminalCorners(cx, split)
+		if !spec.rounded {
+			return core.View{Style: core.Style{Display: core.DisplayNone}}
+		}
+		bg := w.terminalBackground(cx)
+		return core.Canvas{
+			TestID: "terminal-border-" + key, ElementsHidden: true,
+			Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0),
+				PointerEvents: core.PointerEventsNone},
+			Draw: func(d *core.Drawing, size core.Size) {
+				width, height := float32(size.Width), float32(size.Height)
+				outerR := float32(spec.outerR)
+				innerR := float32(spec.innerR)
+				inset := float32(terminalPadding)
+				var outerTL, outerBL float32
+				var innerLeft, innerTL, innerBL float32
+				if spec.all {
+					outerTL, outerBL = outerR, outerR
+					innerLeft = inset
+					innerTL, innerBL = innerR, innerR
+				}
+				d.SetFillColor(bg)
+				d.BeginPath()
+				d.RoundRectCorners(0, 0, width, height, outerTL, outerR, outerR, outerBL)
+				d.RoundRectCorners(innerLeft, inset, width-innerLeft-inset, height-2*inset,
+					innerTL, innerR, innerR, innerBL)
+				d.FillEvenOdd()
+			},
+		}
+	})
+}
+
 // panel renders one terminal, dimmed when it is not its tab's focused panel
 // and the tab is split, or the error placeholder when it failed. A single
 // pane fills its tab; a split gives each pane the card look.
@@ -1592,7 +1716,7 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 			bg = core.Transparent
 		}
 		if !split {
-			return core.Style{FlexGrow: 1, Overflow: core.Hidden, Background: bg,
+			return core.Style{FlexGrow: 1, Overflow: core.Hidden, Background: bg, ClipPath: w.terminalOuterClip(cx),
 				Opacity: core.Alpha(fade.Get()), Transition: design.AppFade(cx, paneFade)}
 		}
 		o := float32(dim)
@@ -1631,7 +1755,7 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 		Font:             core.Font{Family: c.Font.Family, Size: core.Points(c.Font.Size)},
 		// Two points around the grid, Ghostty's default padding. (NSGo's
 		// zero would fall back to its own 6/4 default instead.)
-		Padding: terminal.Padding{X: 2, Y: 2},
+		Padding: terminal.Padding{X: terminalPadding, Y: terminalPadding},
 		Style:   core.Style{FlexGrow: 1},
 	}
 	termView.Theme, termView.DarkTheme = w.app.paletteSet().themes(cx)
@@ -1656,7 +1780,14 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 		splitButton("down", core.PlaceBottom, i18n.SplitDown, lucide.PanelBottom),
 		splitButton("right", core.PlaceRight, i18n.SplitRight, lucide.PanelRight),
 	}}
-	menu := base.ContextMenu{Style: core.Style{FlexGrow: 1}, Trigger: termView,
+	menu := base.ContextMenu{Trigger: termView, TestID: "terminal-clip-" + key,
+		StyleFunc: func() core.Style {
+			s := core.Style{FlexGrow: 1}
+			if clip := w.terminalInnerClip(cx, split); clip != nil {
+				s.ClipPath = clip
+			}
+			return s
+		},
 		Open: func() bool { return w.menuOpen.Get() == key },
 		OnOpenChange: func(open bool, _ base.Reason) {
 			if open {
@@ -1696,7 +1827,14 @@ func (w *Workspace) panel(cx *core.Scope, t *Tab, key string, c config.Config, s
 			if len(paths) > 0 {
 				term.Paste(strings.Join(paths, " "))
 			}
-		}, Children: []core.Node{menu}}
+		}, Children: paneChildren(w, key, split, menu)}
+}
+
+// paneChildren draws the border-like terminal background over the pane's
+// outer band; split cards paint it within their own card shape, leaving the
+// gaps between cards showing the window background/material.
+func paneChildren(w *Workspace, key string, split bool, menu core.Node) []core.Node {
+	return []core.Node{menu, w.terminalBorder(key, split)}
 }
 
 // errorPanel is a terminal that failed to start: its error and a button to
