@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.5.0](https://github.com/everyx/xtty/compare/v0.4.0...v0.5.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **config:** xTTY now reads config.toml and themes from NSGo's app-scoped config directory (for example $XDG_CONFIG_HOME/io.github.everyx.xtty on Linux) instead of ~/.config/xtty. The old path is no longer read or migrated; xTTY is still 0.x.
+
+### Features
+
+* **app:** animate tab states and reuse NSGo button styles ([3d3a197](https://github.com/everyx/xtty/commit/3d3a197fe77b0514efb59e8f543c3e333c564fa7))
+* **app:** draw terminal rounded-corner border ([38d7425](https://github.com/everyx/xtty/commit/38d74252866edb2254c1b008767eaef9a1f1d418))
+* **config:** move config and themes to NSGo ConfigDir ([92d55d3](https://github.com/everyx/xtty/commit/92d55d3995cb1d5058c5ad55be73610cea7b2ad0)), closes [#41](https://github.com/everyx/xtty/issues/41)
+* **design:** add design tokens and migrate chrome metrics ([2f92a2d](https://github.com/everyx/xtty/commit/2f92a2d4813dd061f5eaaa69efed346d752bc259)), closes [#53](https://github.com/everyx/xtty/issues/53)
+* **design:** apply chrome motion and radius convergence ([8b4ea67](https://github.com/everyx/xtty/commit/8b4ea6780740d5b1cf9c721a63a02fa84085e16d)), closes [#53](https://github.com/everyx/xtty/issues/53)
+* **dock:** add split divider state feedback ([68d4a36](https://github.com/everyx/xtty/commit/68d4a36f8be6ccd2f95fdc91c03bd69727ebab93)), closes [#56](https://github.com/everyx/xtty/issues/56)
+* **sidebar:** add hover and drag feedback to resize strip ([7549efc](https://github.com/everyx/xtty/commit/7549efc5dd8c7e81337f6be07882f89886c5b768)), closes [#55](https://github.com/everyx/xtty/issues/55)
+
+
+### Bug Fixes
+
+* **app:** clear pane fade state on close ([0d62d78](https://github.com/everyx/xtty/commit/0d62d78e06731e8474a222a43529930886fec148))
+* **app:** drop hidden resize strip padding in fullscreen reveal ([d9d6fb0](https://github.com/everyx/xtty/commit/d9d6fb019f665db05849d618642911452eb8f3a3))
+* **deps:** upgrade NSGo to v0.8.0 ([a4984ba](https://github.com/everyx/xtty/commit/a4984ba86146d4d81dbb4d91ac07e67ea3152b41))
+* **deps:** upgrade NSGo to v0.8.1-nightly.20270102 ([e24a29f](https://github.com/everyx/xtty/commit/e24a29f3c92ac20c4047aa32d728edca382c5964))
+* **resize:** unify divider lines at a stable 2pt ([3abffb5](https://github.com/everyx/xtty/commit/3abffb5db3c6a07bf57f54db939d6da6583b752b))
+
 ## [0.4.0](https://github.com/everyx/xtty/compare/v0.3.0...v0.4.0) (2026-12-27)
 
 
