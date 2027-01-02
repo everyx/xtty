@@ -197,6 +197,11 @@ func TestFullscreenEnterExitAnimated(t *testing.T) {
 	if got := app.Find("id:tab-bar").WindowFrame().Size.Width; got != tabBarWidth {
 		t.Fatalf("reveal slot width = %v, want %v", got, tabBarWidth)
 	}
+	inner := app.Find("id:tab-bar-inner").WindowFrame()
+	plus := app.Find("id:new-tab").WindowFrame()
+	if got := inner.Origin.X + inner.Size.Width - (plus.Origin.X + plus.Size.Width); absf(float32(got)) > 0.01 {
+		t.Fatalf("revealed controls right gap = %v, want 0 without the hidden resize strip", got)
+	}
 	app.Advance(300 * time.Millisecond)
 	app.Settle()
 	if a.ws.barMode.Get() != sidebarRest || a.ws.reveal.Get() != 1 || a.ws.collapsed.Get() {
