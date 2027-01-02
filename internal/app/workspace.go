@@ -1848,13 +1848,7 @@ func (w *Workspace) errorPanel(cx *core.Scope, key, msg string) core.Node {
 		w.scope.Post(func() { fade.Set(1) })
 	}
 	button := func(id, label string, fn func()) core.Node {
-		return base.Button{TestID: id + "-" + key, Label: label, OnPress: func(core.PressEvent) { fn() },
-			Style: core.Style{MinHeight: core.Pt(30), Padding: core.Symmetric(5, design.Space12), CornerRadius: design.RadiusControl,
-				AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: colors.SurfacePressed,
-				Hover: &core.Style{Background: colors.SurfaceHover}},
-			Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: ui.TypeBody.FontSize}, StyleFunc: func() core.Style {
-				return core.Style{Color: colors.Text}
-			}}}}
+		return ui.Button{TestID: id + "-" + key, Text: label, Variant: ui.ButtonSecondary, OnPress: fn}
 	}
 	return core.View{TestID: "terminal-error-" + key, StyleFunc: func() core.Style {
 		return core.Style{FlexGrow: 1, Direction: core.Column, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
@@ -3012,7 +3006,8 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 	// Fixed height: the close button comes and goes with hover, and a row
 	// that grew for it would push the tabs below down and back.
 	style := core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(tabRowHeight),
-		Padding: core.Symmetric(design.Space6, design.Space8), CornerRadius: design.RadiusControl, Overflow: core.Hidden, Width: core.Pct(100)}
+		Padding: core.Symmetric(design.Space6, design.Space8), CornerRadius: design.RadiusControl, Overflow: core.Hidden, Width: core.Pct(100),
+		FocusVisible: ui.FocusRing(-2)}
 	textStyle := func() core.Style {
 		s := design.TypeTabTitle.Merge(core.Style{Color: mutedInk(cx)})
 		if selected() {
@@ -3117,7 +3112,7 @@ func (w *Workspace) tabItem(cx *core.Scope, t *Tab) core.Node {
 		OnMouseLeave: func(core.MouseEvent) { t.hover.Set(false) },
 		Style:        style,
 		StyleFunc: func() core.Style {
-			s := core.Style{Hover: &core.Style{Background: fill(0.12)}}
+			s := core.Style{Transition: design.AppStateTransition(cx), Hover: &core.Style{Background: fill(0.12)}}
 			if selected() {
 				s.Background, s.Hover = fill(0.22), &core.Style{Background: fill(0.26)}
 			}
