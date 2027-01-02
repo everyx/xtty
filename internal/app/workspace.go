@@ -168,10 +168,11 @@ type Workspace struct {
 	// become a drag; dragActive means the desktop drag session started.
 	// dragKey/dragDY/dragSlot are signals so the dragged row, its siblings
 	// and the insertion indicator re-render as the pointer moves.
-	tabBounds    map[string]core.Bounds
-	tabListSize  core.Size
-	tabScrollRef *core.Ref
-	tabScrollY   *core.Signal[core.Points]
+	tabBounds     map[string]core.Bounds
+	tabListSize   core.Size
+	tabScrollRef  *core.Ref
+	tabContentRef *core.Ref
+	tabScrollY    *core.Signal[core.Points]
 	// dragHover records the pointer over this window's tab list during a
 	// drag, with dragHoverMine marking the source's own drag. The scroll
 	// timer is armed once, on this workspace's scope.
@@ -267,7 +268,7 @@ func (a *App) newWorkspaceWithTabs(cx *core.Scope, c config.Config, opts []xtter
 		topSuppressed: core.NewSignal(cx, false),
 		hudText:       core.NewSignal(cx, ""), hudAlpha: core.NewSignal(cx, float32(0)),
 		menuOpen: core.NewSignal(cx, ""), areaFrame: core.NewSignal(cx, core.Bounds{}),
-		tabBounds: map[string]core.Bounds{}, tabScrollRef: &core.Ref{}, tabScrollY: core.NewSignal(cx, core.Points(0)),
+		tabBounds: map[string]core.Bounds{}, tabScrollRef: &core.Ref{}, tabContentRef: &core.Ref{}, tabScrollY: core.NewSignal(cx, core.Points(0)),
 		dragKey: core.NewSignal(cx, ""), dragDY: core.NewSignal(cx, core.Points(0)), dragSlot: core.NewSignal(cx, 0), dragInSlot: core.NewSignal(cx, -1), dragGhost: core.NewSignal[*tabDragGhost](cx, nil), barWidthSig: core.NewSignal(cx, a.barWidthInit)}
 	// Register for app-level panel ownership (see wsOfPanel); Cleanup
 	// runs only at real disposal, so a close the user cancels (the
@@ -1777,7 +1778,7 @@ func (w *Workspace) animateTabList() {
 	}
 	// Convergence (#53): Update 200ms -> 180ms and Delete 150ms ->
 	// 120ms, onto MotionBase and MotionFast; Create was already 180ms.
-	w.scope.AnimateLayout(core.LayoutAnimation{
+	w.tabContentRef.AnimateLayout(core.LayoutAnimation{
 		Create: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: design.MotionBase},
 		Update: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: design.MotionBase},
 		Delete: &core.LayoutTransition{Curve: core.LayoutEaseOut, Duration: design.MotionFast},
@@ -1921,7 +1922,7 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 	// its blank room. It must be the nearest WindowDrag owner: the Scroll
 	// itself counts as press-taking, so WindowDragOn only on the outer list
 	// would be blocked by it.
-	tabContent := core.View{TestID: "tab-list-content", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
+	tabContent := core.View{TestID: "tab-list-content", Ref: w.tabContentRef, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
 		Style: core.Style{Direction: core.Column, Gap: tabListGap, MinHeight: core.Pct(100),
 			AlignItems: core.AlignStretch, Width: core.Pct(100)},
 		Children: []core.Node{tabs}}
