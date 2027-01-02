@@ -1777,8 +1777,8 @@ func TestTabBarControls(t *testing.T) {
 	if !(name.Origin.X < toggle.Origin.X && toggle.Origin.X < newTab.Origin.X) {
 		t.Fatalf("the title and buttons are not centered-then-right-aligned: %v, %v, %v", name, toggle, newTab)
 	}
-	if end, right := newTab.Origin.X+newTab.Size.Width, controls.Origin.X+controls.Size.Width; end != right {
-		t.Fatalf("the + is not at the controls' right edge: %v, controls %v", newTab, controls)
+	if end, right := newTab.Origin.X+newTab.Size.Width, controls.Origin.X+controls.Size.Width; end != right-(resizeStripWidth-tabBarPadding) {
+		t.Fatalf("the + is not clear of the resize strip: %v, controls %v", newTab, controls)
 	}
 }
 
@@ -4008,19 +4008,18 @@ func TestDropFilePath(t *testing.T) {
 	}
 }
 
-// TestResizeStripBelowControls checks the sidebar resize strip starts at
-// or below the controls row, so it can never cover the new-tab button
-// at the sidebar's right edge (pressing plus there used to start a
-// sidebar resize instead).
-func TestResizeStripBelowControls(t *testing.T) {
+// TestResizeStripSpansSidebarAndClearsControls checks the sidebar resize
+// strip spans the sidebar's full height (its visual line reaches the top)
+// while the new-tab button stays clear of its hit area.
+func TestResizeStripSpansSidebarAndClearsControls(t *testing.T) {
 	app, _ := start(t, config.Default())
 	strip := app.Find("id:tab-bar-resize").WindowFrame()
 	bar := app.Find("id:tab-bar").WindowFrame()
-	if strip.Origin.Y < bar.Origin.Y+core.Points(TitleBarHeight) {
-		t.Fatalf("resize strip starts at y=%v, want at or below controls bottom %v", strip.Origin.Y, bar.Origin.Y+core.Points(TitleBarHeight))
+	if strip.Origin.Y != bar.Origin.Y || strip.Origin.Y+strip.Size.Height != bar.Origin.Y+bar.Size.Height {
+		t.Fatalf("resize strip y=%v..%v, want the full sidebar %v..%v", strip.Origin.Y, strip.Origin.Y+strip.Size.Height, bar.Origin.Y, bar.Origin.Y+bar.Size.Height)
 	}
 	plus := app.Find("id:new-tab").WindowFrame()
-	if plus.Origin.Y+plus.Size.Height > strip.Origin.Y && plus.Origin.X+plus.Size.Width > strip.Origin.X {
+	if plus.Origin.X+plus.Size.Width > strip.Origin.X {
 		t.Fatalf("new-tab button %v overlaps resize strip %v", plus, strip)
 	}
 }

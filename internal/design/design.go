@@ -45,6 +45,10 @@ const (
 	Icon           core.Points = 16.25 // glyph inside a shell icon button
 	TabRowHeight   core.Points = 36
 	TitleBarHeight core.Points = 40
+	// ResizeLine is the logical thickness of the sidebar and split resize
+	// feedback lines, drawn on a Canvas so fractional scaling cannot
+	// alternate the rendered width through layout rounding.
+	ResizeLine core.Points = 2
 )
 
 // Typography combinations used by xTTY chrome that NSGo's type tokens
