@@ -158,11 +158,14 @@ type Workspace struct {
 	// barWidthSig is this window's sidebar width, seeded from the app's
 	// restored init width; windows never share it.
 	barWidthSig *core.Signal[core.Points]
-	// barDragging is a sidebar width drag in flight: barDragX is where the
-	// pointer went down (page points), barDragStart the width then.
-	barDragging  bool
-	barDragX     core.Points
-	barDragStart core.Points
+	// barDragging is a sidebar width drag in flight, and barHandleHover is
+	// the pointer over the resize strip: both signals drive the strip line's
+	// look. barDragX is where the pointer went down (page points),
+	// barDragStart the width then.
+	barDragging    *core.Signal[bool]
+	barHandleHover *core.Signal[bool]
+	barDragX       core.Points
+	barDragStart   core.Points
 	// Tab drag state. tabBounds remembers each row's last layout (origin
 	// relative to the tab list). dragTab is the press snapshot that may
 	// become a drag; dragActive means the desktop drag session started.
@@ -269,7 +272,8 @@ func (a *App) newWorkspaceWithTabs(cx *core.Scope, c config.Config, opts []xtter
 		hudText:       core.NewSignal(cx, ""), hudAlpha: core.NewSignal(cx, float32(0)),
 		menuOpen: core.NewSignal(cx, ""), areaFrame: core.NewSignal(cx, core.Bounds{}),
 		tabBounds: map[string]core.Bounds{}, tabScrollRef: &core.Ref{}, tabContentRef: &core.Ref{}, tabScrollY: core.NewSignal(cx, core.Points(0)),
-		dragKey: core.NewSignal(cx, ""), dragDY: core.NewSignal(cx, core.Points(0)), dragSlot: core.NewSignal(cx, 0), dragInSlot: core.NewSignal(cx, -1), dragGhost: core.NewSignal[*tabDragGhost](cx, nil), barWidthSig: core.NewSignal(cx, a.barWidthInit)}
+		dragKey: core.NewSignal(cx, ""), dragDY: core.NewSignal(cx, core.Points(0)), dragSlot: core.NewSignal(cx, 0), dragInSlot: core.NewSignal(cx, -1), dragGhost: core.NewSignal[*tabDragGhost](cx, nil), barWidthSig: core.NewSignal(cx, a.barWidthInit),
+		barDragging: core.NewSignal(cx, false), barHandleHover: core.NewSignal(cx, false)}
 	// Register for app-level panel ownership (see wsOfPanel); Cleanup
 	// runs only at real disposal, so a close the user cancels (the
 	// confirm dialog) never unregisters a live workspace. The persisted
@@ -841,12 +845,14 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 		// The sidebar width drag is tracked here, at the root: the pointer
 		// may leave the thin handle mid-drag, but never the window.
 		OnMouseMove: func(ev core.MouseEvent) {
-			if w.barDragging {
+			if w.barDragging.GetUntracked() {
 				w.setBarWidth(w.barDragStart + (ev.PagePosition.X - w.barDragX))
 			}
 			w.tabDragMove(cx, ev.PagePosition)
 		},
 		OnMouseLeave: func(core.MouseEvent) {
+			w.barHandleHover.Set(false)
+			w.barDragging.Set(false)
 			// A press that never reached the drag threshold dies when the
 			// pointer leaves the window; an active desktop drag survives
 			// until its session ends.
@@ -855,8 +861,8 @@ func (w *Workspace) Node(cx *core.Scope, c config.Config) core.Node {
 			}
 		},
 		OnPressUp: func(core.PressEvent) {
-			if w.barDragging {
-				w.barDragging = false
+			if w.barDragging.GetUntracked() {
+				w.barDragging.Set(false)
 			}
 		},
 		Children: children}
@@ -929,7 +935,8 @@ func (w *Workspace) fullscreenEnteredCleanup() {
 	}
 	w.topHover.Set(false)
 	w.topReveal.Set(0)
-	w.barDragging = false
+	w.barDragging.Set(false)
+	w.barHandleHover.Set(false)
 	if w.hasTabDrag() {
 		w.abortTabDrag()
 	} else if w.dragTab != nil {
@@ -1211,7 +1218,7 @@ func (w *Workspace) finishSizeHUD(gen int) {
 	}
 	base, panel := w.sizeHUDBase, w.sizeHUDPanel
 	w.clearSizeHUD()
-	if w.hudDivider != nil || w.barDragging {
+	if w.hudDivider != nil || w.barDragging.GetUntracked() {
 		return
 	}
 	t := w.activeTab()
@@ -1242,7 +1249,7 @@ func (w *Workspace) onTerminalAreaLayout() {
 	if !w.sizeHUDPending {
 		return
 	}
-	if w.barDragging {
+	if w.barDragging.GetUntracked() {
 		w.clearSizeHUD()
 		return
 	}
@@ -2020,7 +2027,7 @@ func (w *Workspace) tabBar(cx *core.Scope) core.Node {
 	}, Children: []core.Node{
 		barBody,
 		core.Show{When: func() bool { return w.barMode.Get() != sidebarFullscreenReveal },
-			Then: func(*core.Scope) core.Node { return w.barResizeHandle() }},
+			Then: func(cx *core.Scope) core.Node { return w.barResizeHandle(cx) }},
 	}}
 	return bar
 }
@@ -2095,9 +2102,33 @@ func (w *Workspace) setBarWidth(width core.Points) {
 // controls row: full-height, it would cover the new-tab button's right
 // edge (the last child wins hit-testing), so pressing the plus there
 // started a sidebar resize instead of a new tab.
-func (w *Workspace) barResizeHandle() core.Node {
+func (w *Workspace) barResizeHandle(cx *core.Scope) core.Node {
+	line := core.View{TestID: "tab-bar-resize-line",
+		StyleFunc: func() core.Style {
+			hover := w.barHandleHover.Get()
+			dragging := w.barDragging.Get()
+			opacity := float32(0)
+			scaleX := float32(1)
+			switch {
+			case dragging:
+				opacity, scaleX = 1, 2
+			case hover:
+				opacity = 0.55
+			}
+			transition := core.Transition{Duration: design.MotionFast, Easing: design.EaseEnter,
+				Properties: core.TransitionOpacity | core.TransitionTransform}
+			if cx.Env().ReduceMotion() {
+				transition = core.Transition{}
+			}
+			return core.Style{Position: core.Absolute, Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0),
+				Width: core.Pt(1), PointerEvents: core.PointerEventsNone, Background: cx.Palette().Accent,
+				Opacity: core.Alpha(opacity), Transform: core.Transform{ScaleX: scaleX},
+				TransformOrigin: core.ObjectPosition{X: core.PositionEnd, Y: core.PositionCenter}, Transition: transition}
+		}}
 	return core.View{TestID: "tab-bar-resize", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
-		Style: core.Style{Position: core.Absolute, Right: core.Pt(0), Top: core.Pt(TitleBarHeight), Bottom: core.Pt(0), Width: core.Pt(8), ZIndex: 10, Cursor: core.CursorColResize},
+		Style:        core.Style{Position: core.Absolute, Right: core.Pt(0), Top: core.Pt(TitleBarHeight), Bottom: core.Pt(0), Width: core.Pt(8), ZIndex: 10, Cursor: core.CursorColResize},
+		OnMouseEnter: func(core.MouseEvent) { w.barHandleHover.Set(true) },
+		OnMouseLeave: func(core.MouseEvent) { w.barHandleHover.Set(false) },
 		OnMouseDown: func(ev core.MouseButtonEvent) {
 			if ev.Button != core.MouseButtonLeft {
 				return
@@ -2107,16 +2138,26 @@ func (w *Workspace) barResizeHandle() core.Node {
 			}
 			w.clearSizeHUD()
 			if ev.Clicks >= 2 {
+				w.barDragging.Set(false)
 				w.setBarWidth(core.Points(tabBarWidth))
 				return
 			}
 			if w.reveal.Get() != 1 {
 				return
 			}
-			w.barDragging = true
+			w.barDragging.Set(true)
 			w.barDragX = ev.PagePosition.X
 			w.barDragStart = w.barWidthSig.Get()
-		}}
+		},
+		OnMouseUp: func(ev core.MouseButtonEvent) {
+			if ev.Button != core.MouseButtonLeft {
+				return
+			}
+			if w.barDragging.GetUntracked() {
+				w.barDragging.Set(false)
+			}
+		},
+		Children: []core.Node{line}}
 }
 
 // tabDragThreshold is how far a tab press must travel before it counts
@@ -2644,7 +2685,7 @@ func (w *Workspace) valueDragMoved(ev core.ValueDropEvent) {
 		w.updateDragScroll()
 		return
 	}
-	if w.barMode.Get() != sidebarRest || w.sidebarLocked() || w.barDragging {
+	if w.barMode.Get() != sidebarRest || w.sidebarLocked() || w.barDragging.GetUntracked() {
 		w.clearDragHover()
 		return
 	}
