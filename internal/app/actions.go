@@ -188,6 +188,7 @@ func (w *Workspace) closeTabNow(t *Tab) {
 		w.app.discardPanel(key)
 	}
 	t.panels = map[string]dock.PanelOptions{}
+	clear(t.fades)
 	t.count.Set(0)
 	if len(next) == 0 {
 		w.activateTab("")
@@ -211,6 +212,7 @@ func (w *Workspace) closePanelNow(t *Tab, key string) {
 	}
 	wasActive := t.activePanel.Get() == key
 	delete(t.panels, key)
+	delete(t.fades, key)
 	t.count.Set(len(t.panels))
 	w.app.discardPanel(key)
 	parent := t.detachPanel(key)
@@ -279,6 +281,7 @@ func (w *Workspace) panelGone(t *Tab, key string) {
 	}
 	wasActive := t.activePanel.Get() == key
 	delete(t.panels, key)
+	delete(t.fades, key)
 	t.count.Set(len(t.panels))
 	w.app.discardPanel(key)
 	parent := t.detachPanel(key)
